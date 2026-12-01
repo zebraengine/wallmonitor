@@ -457,18 +457,41 @@ function lineChart(box, opts) {
 
   // Vertical rules (e.g. the now-line separating measured past from
   // projected future) — same layer as refLines: above data, below crosshair.
-  for (const vline of opts.vlines || []) {
-    const x = xOf(vline.ts);
-    if (x < margin.left || x > width - margin.right) continue;
+  // Labels are placed left to right and dropped where they would overprint
+  // the previous one: rules that land days apart on a months-wide axis sit
+  // a few pixels apart, and stacked labels read as neither. Every rule is
+  // still drawn, and the hover tooltip names the one under the cursor.
+  const vlines = (opts.vlines || [])
+    .map((vline) => ({ ...vline, x: xOf(vline.ts) }))
+    .filter((vline) => vline.x >= margin.left && vline.x <= width - margin.right)
+    .sort((lineA, lineB) => lineA.x - lineB.x);
+  let labelEnd = -Infinity;
+  for (const vline of vlines) {
     root.append(svg("line", {
-      x1: x, x2: x, y1: margin.top, y2: margin.top + ph,
+      x1: vline.x, x2: vline.x, y1: margin.top, y2: margin.top + ph,
       stroke: "var(--baseline)", "stroke-width": 1, "stroke-dasharray": "4 3",
     }));
-    if (vline.label) {
-      const vlabel = svg("text", { x: x + 4, y: margin.top + 10, class: "axis-text" });
-      vlabel.textContent = vline.label;
-      root.append(vlabel);
+    if (!vline.label) continue;
+    const vlabel = svg("text", { x: vline.x + 4, y: margin.top + 10, class: "axis-text" });
+    vlabel.textContent = vline.label;
+    root.append(vlabel);
+    // Measured when the box is in the document; estimated from the 11px
+    // axis font otherwise.
+    let textW = 0;
+    try { textW = vlabel.getComputedTextLength(); } catch { textW = 0; }
+    if (!textW) textW = vline.label.length * 6.2;
+    // Past the plot's right edge, hang the label left of its rule instead.
+    let start = vline.x + 4;
+    if (start + textW > width - margin.right) {
+      start = vline.x - 4 - textW;
+      vlabel.setAttribute("x", vline.x - 4);
+      vlabel.setAttribute("text-anchor", "end");
     }
+    if (start < labelEnd + 8 || start < margin.left) {
+      vlabel.remove();
+      continue;
+    }
+    labelEnd = start + textW;
   }
 
   const cross = svg("line", { x1: 0, x2: 0, y1: margin.top, y2: margin.top + ph, stroke: "var(--baseline)", "stroke-width": 1, visibility: "hidden" });
@@ -504,6 +527,11 @@ function lineChart(box, opts) {
     tip.textContent = "";
     const timeRow = el("div", { class: "tt-time" }, fmtDT(ts));
     tip.append(timeRow);
+    for (const vline of vlines) {
+      if (vline.label && Math.abs(vline.x - px) <= 6) {
+        tip.append(el("div", { class: "tt-time" }, `${vline.label} · ${fmtDT(vline.ts)}`));
+      }
+    }
     series.forEach((dataset, idx) => {
       let best = null;
       for (const point of dataset.points) {
