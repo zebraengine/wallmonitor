@@ -73,6 +73,12 @@ systemd service on an always-on box, see [Running wallmonitor](https://github.co
   with confidence intervals and a verified-baseline anchor, so "getting
   worse" is a statistical claim about the connector and not about the
   weather
+- **Circuit resistance** — the resistance back to the transformer, read
+  once per charge from the voltage sag as the current ramps up, with no
+  extra hardware; a breaker, lug or feeder termination that has gained
+  enough resistance to make several watts of heat shows as a rise on the
+  Alerts page within weeks (with an ambient sensor; a lead without one; no
+  notification yet), where the handle's temperature sensor can't see it
 - **Actionable notifications, local-only** — browser push and LAN
   webhook/self-hosted ntfy for phones, with a systemd + Docker deploy recipe
 - Resilience: seamless restarts, downtime recorded as explicit gap events,
@@ -96,6 +102,7 @@ plain LAN webhook, a REST call) rather than being wired into the core.
 | [Running wallmonitor](https://github.com/zebraengine/wallmonitor/blob/main/docs/running.md) | Every option, finding your charger, device identity, multiple chargers, systemd service install |
 | [What gets recorded](https://github.com/zebraengine/wallmonitor/blob/main/docs/recording.md) | Recording fidelity, sessions, events, alert/EVSE label verification, resilience |
 | [Thermal model](https://github.com/zebraengine/wallmonitor/blob/main/docs/thermal-model.md) | The derate forecast and the degradation watch, in full detail |
+| [Circuit resistance](https://github.com/zebraengine/wallmonitor/blob/main/docs/circuit-resistance.md) | Per-charge resistance from the start-of-charge voltage sag, its trend, and what it can't see |
 | [Amp control](https://github.com/zebraengine/wallmonitor/blob/main/docs/amp-control.md) | Automatic derate prevention over BLE: design, guards, backtesting |
 | [Ambient sensing](https://github.com/zebraengine/wallmonitor/blob/main/docs/ambient-sensors.md) | Garage sensors (Ecowitt or any JSON poster), placement, contamination checks, the TeslaMate car bridge |
 | [Notifications](https://github.com/zebraengine/wallmonitor/blob/main/docs/notifications.md) | Browser push and self-hosted ntfy phone alerts |

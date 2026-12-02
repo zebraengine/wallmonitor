@@ -74,14 +74,22 @@ class SimState:
         # Grid profile: European three-phase 230 V / 50 Hz by default, or a
         # North American split-phase 240 V / 60 Hz install (nominal sags a
         # few volts under load, matching recorded Gen 3 telemetry).
+        # Utility voltage wanders slowly (minutes), with a little reading
+        # noise; under load it sags by the circuit's source resistance. The
+        # slow wander is what real telemetry shows, and it is what lets the
+        # circuit-resistance fit read the sag across a ~20 s ramp.
+        elapsed = self._elapsed()
+        wander = 1.2 * math.sin(elapsed / 143.0) + 0.4 * math.sin(elapsed / 37.0)
         if self.split_phase:
-            grid_v = 236.0 + rng.uniform(-1.5, 1.5)
+            grid_v = 236.0 + wander + rng.uniform(-0.15, 0.15)
             grid_hz = 60.0 + rng.uniform(-0.03, 0.03)
             max_amps = 48.0
+            source_ohm = 0.135  # 6.5 V at 48 A, as recorded Gen 3 telemetry sags
         else:
-            grid_v = 230.0 + rng.uniform(-1.5, 1.5)
+            grid_v = 230.0 + wander + rng.uniform(-0.15, 0.15)
             grid_hz = 50.0 + rng.uniform(-0.02, 0.02)
             max_amps = 16.0
+            source_ohm = 0.25
         connected = name in ("connected", "charging", "complete")
         charging = name == "charging"
         # Ramp current up over the first 20s of charging, taper near the end.
@@ -90,8 +98,7 @@ class SimState:
             ramp = min(1.0, into / 20.0)
             taper = 1.0 - max(0.0, (into - 200.0) / 40.0) * 0.6
             amps = max_amps * ramp * taper + rng.uniform(-0.2, 0.2)
-            if self.split_phase:
-                grid_v -= 6.5 * (amps / max_amps)  # voltage sag under load
+            grid_v -= source_ohm * max(amps, 0.0)  # voltage sag under load
         if name == "connected":
             session_s = int(into)
         elif name == "charging":
