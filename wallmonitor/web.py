@@ -277,13 +277,14 @@ def make_app(db: Database, bus: EventBus, poller: Poller | None) -> web.Applicat
         """Per-charge circuit resistance from start-of-charge ramps, and its
         trend against the verified-baseline anchor."""
         now = time.time()
-        async with circuit_lock:
-            fits = await asyncio.to_thread(circuit.impedance_fits, db, now, circuit.LOOKBACK_DAYS, circuit_cache)
         anchor = await asyncio.to_thread(thermal.baseline_anchor, db)
+        async with circuit_lock:
+            fits = await asyncio.to_thread(circuit.impedance_fits, db, now, circuit.lookback_days(anchor, now),
+                                           circuit_cache)
         return web.json_response({
             "server_ts": now,
             "fits": fits,
-            "trend": circuit.impedance_trend(fits, anchor),
+            "trend": circuit.impedance_trend(fits, anchor, now),
             "baseline_anchor_ts": anchor,
         })
 

@@ -77,50 +77,161 @@ def test_fit_ramp_stops_at_a_sample_gap():
     assert circuit.fit_ramp(gapped) is None
 
 
-def _trend_fits(n=60, days=120.0, z0=113.0, slope_per_day=0.0, ambient=None, amb_coef=0.0, sd=2.0, seed=3):
-    """Synthetic per-ramp fits. ambient(day) is the seasonal course; each
-    ramp adds the day-to-day swing real garage air has on top of it."""
+def _steady_air(day):
+    return 20.0
+
+
+def _trend_fits(n=60, days=120.0, z0=113.0, slope_per_day=0.0, ambient=_steady_air, amb_coef=0.0, sd=2.0,
+                seed=3, peak_a=48.8, step_from_day=None, step_mohm=0.0):
+    """Synthetic per-ramp fits, one session each. ambient(day) is the
+    seasonal course (None: no sensor); each ramp adds the day-to-day swing
+    real garage air has on top of it, so the ambient term is identifiable."""
     rng = random.Random(seed)
     fits = []
     for idx in range(n):
         day = days * idx / (n - 1)
         amb = None if ambient is None else round(ambient(day) + rng.uniform(-4.0, 4.0), 2)
         z = z0 + slope_per_day * day + (amb_coef * amb if amb is not None else 0.0) + rng.gauss(0.0, sd)
-        fits.append({"ts": 1_700_000_000 + day * 86400, "z_mohm": z, "ambient_c": amb})
+        if step_from_day is not None and day >= step_from_day:
+            z += step_mohm
+        fits.append({"ts": 1_700_000_000 + day * 86400, "z_mohm": z, "ambient_c": amb,
+                     "peak_a": peak_a, "resid_v": 0.2})
     return fits
 
 
 def test_trend_flat_is_stable():
     trend = circuit.impedance_trend(_trend_fits())
-    assert trend is not None
-    assert not trend["rising"] and not trend["lead"]
-    assert trend["delta_ci95_mohm"][0] < 0 < trend["delta_ci95_mohm"][1]
-    assert abs(trend["floor_mohm"] - 0.05 * 113.0) < 0.5
+    assert trend is not None and trend["covariates"] == ["ambient"]
+    assert not trend["rising"] and not trend["lead"] and trend["uncontrolled"] == []
+    assert trend["delta_ci_mohm"][0] < 0 < trend["delta_ci_mohm"][1]
+    assert trend["slope_threshold_mohm"] >= trend["floor_mohm"]
 
 
 def test_trend_confirms_a_real_rise():
-    # 20 mOhm over 120 days: a loosening termination, well past the 5 % floor.
+    # 20 mOhm over 120 days: a loosening termination, well past the floor.
     trend = circuit.impedance_trend(_trend_fits(slope_per_day=20.0 / 120.0))
-    assert trend["rising"] and trend["delta_ci95_mohm"][0] > trend["floor_mohm"]
+    assert trend["rising"] and trend["delta_ci_mohm"][0] > 0
+
+
+def test_floor_is_watts_at_the_typical_current_not_a_share_of_the_circuit():
+    # 7 W at 48 A is ~3 mOhm, at 16 A ~27 mOhm: the floor follows the heat a
+    # fault makes, not the circuit's total resistance.
+    at_48 = circuit.impedance_trend(_trend_fits(peak_a=48.0))
+    at_16 = circuit.impedance_trend(_trend_fits(peak_a=16.0))
+    assert abs(at_48["floor_mohm"] - 7.0 / 48.0 ** 2 * 1000.0) < 0.01
+    assert abs(at_16["floor_mohm"] - 7.0 / 16.0 ** 2 * 1000.0) < 0.01
+    # The same +6 mOhm fault at 48 A on a short circuit (40 mOhm) and at the
+    # end of a long feeder (160 mOhm) gets the same verdict.
+    for z0 in (40.0, 160.0):
+        trend = circuit.impedance_trend(_trend_fits(n=200, z0=z0, slope_per_day=6.0 / 120.0, sd=1.0, peak_a=48.0))
+        assert trend["rising"], z0
+
+
+def test_trend_below_the_floor_is_not_a_rise_however_tight():
+    # +2 mOhm at 48 A with tiny scatter clears zero but is under 7 W.
+    trend = circuit.impedance_trend(_trend_fits(n=300, slope_per_day=2.0 / 120.0, sd=0.3))
+    assert trend["delta_ci_mohm"][0] > 0
+    assert not trend["rising"] and not trend["lead"]
+
+
+def test_step_check_catches_a_late_fault_a_long_slope_dilutes():
+    # A year of history, then a termination that gains 10 mOhm in its last
+    # 15 days: the slope over the year barely moves, the step check sees it.
+    fits = _trend_fits(n=365, days=365.0, sd=4.3, step_from_day=350.0, step_mohm=10.0)
+    trend = circuit.impedance_trend(fits)
+    assert trend["delta_mohm"] < trend["floor_mohm"]
+    assert trend["step"]["mohm"] > 6.0 and trend["step"]["ci_mohm"][0] > 0
+    assert trend["rising"]
+    quiet = circuit.impedance_trend(_trend_fits(n=365, days=365.0, sd=4.3))
+    assert not quiet["rising"] and not quiet["lead"]
+
+
+def test_a_persistent_fault_stays_flagged():
+    # The step baseline is frozen after the anchor, so a fault that persists
+    # doesn't migrate into it and un-flag itself two months later.
+    fits = _trend_fits(n=365, days=365.0, sd=3.0, step_from_day=300.0, step_mohm=8.0)
+    trend = circuit.impedance_trend(fits)
+    assert trend["step"]["mohm"] > 6.0 and trend["rising"]
+
+
+def test_rising_must_hold_over_the_newest_sessions(monkeypatch):
+    # A check confirmed on the latest history alone, and not on the history
+    # as it stood a charge or two earlier, is a lead, not a rise.
+    fits = _trend_fits(slope_per_day=20.0 / 120.0)
+    real = circuit._checks
+    n_all = len(circuit._session_points(fits))
+
+    def only_latest(points, now, with_ambient, floor):
+        out = real(points, now, with_ambient, floor)
+        if len(points) < n_all:
+            out["slope_confirmed"] = out["step_confirmed"] = False
+        return out
+    monkeypatch.setattr(circuit, "_checks", only_latest)
+    trend = circuit.impedance_trend(fits)
+    assert trend["confirmed_now"] and not trend["rising"] and trend["lead"]
 
 
 def test_trend_holds_the_season_against_ambient():
-    # Garage air cools 15 C over the span and copper follows it: without the
-    # ambient term that reads as a falling trend; with it, flat.
+    # Garage air cools 15 C over the span and the conductors follow it:
+    # without the ambient term that reads as a falling trend; with it, flat.
     cooling = lambda day: 30.0 - 15.0 * day / 120.0  # noqa: E731
     fits = _trend_fits(ambient=cooling, amb_coef=0.4, sd=1.0)
     trend = circuit.impedance_trend(fits)
     assert trend["covariates"] == ["ambient"]
     assert abs(trend["ambient_coef_mohm_per_c"] - 0.4) < 0.15
-    assert trend["delta_ci95_mohm"][0] < 0 < trend["delta_ci95_mohm"][1]
+    assert trend["delta_ci_mohm"][0] < 0 < trend["delta_ci_mohm"][1]
     # Same data with the sensor missing: the season is all the slope can see.
     blind = circuit.impedance_trend([dict(fit, ambient_c=None) for fit in fits])
     assert blind["covariates"] == [] and blind["delta_mohm"] < -4.0
 
 
+def test_without_ambient_a_warming_season_is_at_most_a_lead():
+    # Spring into summer, no sensor: the season alone clears the floor and
+    # its interval clears zero, but it must not say "inspect the terminations".
+    warming = lambda day: 10.0 + 25.0 * day / 120.0  # noqa: E731
+    fits = [dict(fit, ambient_c=None) for fit in _trend_fits(ambient=warming, amb_coef=0.4, sd=2.0)]
+    trend = circuit.impedance_trend(fits)
+    assert trend["delta_ci_mohm"][0] > trend["floor_mohm"]
+    assert trend["uncontrolled"] == ["no_ambient"]
+    assert trend["lead"] and not trend["rising"]
+
+
+def test_an_unphysical_ambient_coefficient_must_hold_at_both_bounds():
+    # Resistance falling as it warms: the fitted term can't be trusted, so a
+    # rise must hold with no ambient effect and with the whole circuit at
+    # 0.4 %/C. This one only holds at the first, so it isn't called.
+    warming = lambda day: 10.0 + 25.0 * day / 120.0  # noqa: E731
+    trend = circuit.impedance_trend(_trend_fits(ambient=warming, amb_coef=-0.5, slope_per_day=20.0 / 120.0,
+                                                sd=1.0))
+    assert trend["ambient_bounded"] and trend["ambient_coef_mohm_per_c"] < 0
+    assert not trend["rising"]
+
+
+def test_a_season_away_from_the_baseline_widens_the_step_instead_of_guessing():
+    # Baseline in summer, recent window 18 C colder: the step leans on the
+    # ambient coefficient, so its interval widens and a fault there is a
+    # lead, not a confident verdict either way.
+    cooling = lambda day: 25.0 - 20.0 * day / 365.0  # noqa: E731
+    trend = circuit.impedance_trend(_trend_fits(n=365, days=365.0, ambient=cooling, amb_coef=0.1, sd=3.0,
+                                                step_from_day=300.0, step_mohm=8.0))
+    step = trend["step"]
+    assert step["ambient_gap_c"] < -15.0
+    assert step["ci_mohm"][1] - step["ci_mohm"][0] > 15.0
+    assert trend["lead"] and not trend["rising"]
+
+
+def test_a_persistent_fault_in_the_baselines_season_stays_called():
+    # Same fault, but the recent window is back at the baseline's
+    # temperature (a year on): the step sees it plainly.
+    seasonal = lambda day: 18.0 + 8.0 * math.cos(2 * math.pi * day / 365.0)  # noqa: E731
+    trend = circuit.impedance_trend(_trend_fits(n=365, days=365.0, ambient=seasonal, amb_coef=0.1, sd=3.0,
+                                                step_from_day=300.0, step_mohm=8.0))
+    assert abs(trend["step"]["ambient_gap_c"]) < 4.0 and trend["rising"]
+
+
 def test_trend_uses_ambient_when_a_sensor_arrives_late():
-    # The first 10 % of fits predate the sensor: the ambient term still runs,
-    # on the fits it covers.
+    # The first 10 % of sessions predate the sensor: the ambient term still
+    # runs, on the sessions it covers.
     cooling = lambda day: 30.0 - 15.0 * day / 120.0  # noqa: E731
     fits = _trend_fits(ambient=cooling, amb_coef=0.4, sd=1.0)
     for fit in fits[:6]:
@@ -134,23 +245,74 @@ def test_trend_falls_back_to_time_only_when_ambient_tracks_the_calendar():
     for idx, fit in enumerate(fits):
         fit["ambient_c"] = 30.0 - 0.25 * idx  # exactly collinear with time
     trend = circuit.impedance_trend(fits)
-    assert trend is not None and trend["covariates"] == []
+    assert trend is not None and trend["covariates"] == [] and trend["uncontrolled"] == ["no_ambient"]
 
 
-def test_trend_compares_ramps_at_the_typical_peak_only():
-    # Mostly full-current ramps; a late cluster of small ramps reads 6 mOhm
-    # higher, as a real install's ~14 A ramps do. They must not become a rise.
+def test_ramps_collapse_to_one_point_per_session():
+    # Three ramps per session share their conditions: n counts sessions.
+    fits = []
+    for idx, fit in enumerate(_trend_fits(n=90)):
+        fits.append(dict(fit, session_id=idx // 3))
+    trend = circuit.impedance_trend(fits)
+    assert trend["n"] == 30 and trend["ramps"] == 90
+
+
+def test_scatter_gate_follows_the_install_and_drops_bent_ramps():
+    fits = _trend_fits(sd=1.0)
+    for fit in fits[::10]:
+        fit["resid_v"], fit["z_mohm"] = 0.9, fit["z_mohm"] + 40.0  # a load switched mid-ramp
+    trend = circuit.impedance_trend(fits)
+    assert trend["scatter_rejected_n"] == 6 and trend["max_resid_v"] == 0.4
+    assert abs(trend["median_mohm"] - 113.0) < 1.0
+
+
+def test_trend_compares_ramps_at_the_typical_current_only():
+    # Scattered capped ramps (~41 A and ~14 A) are a different operating
+    # point; they sit out and are counted.
     fits = _trend_fits(n=80, sd=1.0)
     for idx, fit in enumerate(fits):
-        fit["peak_a"] = 48.8
-        if idx >= 66:
+        if idx % 8 == 3:
             fit["peak_a"], fit["z_mohm"] = 13.8, fit["z_mohm"] + 6.0
+        elif idx % 8 == 5:
+            fit["peak_a"] = 40.0
     trend = circuit.impedance_trend(fits)
-    assert trend["off_peak_n"] == 14 and trend["n"] == 66
-    assert abs(trend["min_peak_a"] - 0.85 * 48.8) < 0.1
+    assert trend["off_peak_n"] == 20 and trend["n"] == 60 and trend["typical_peak_a"] == 48.8
     assert not trend["rising"] and abs(trend["delta_mohm"]) < 2.0
-    mixed = circuit.impedance_trend(fits, min_peak_a=0.0)
-    assert mixed["delta_mohm"] > 3.0  # what mixing them in would have read
+
+
+def test_a_lasting_current_change_restarts_the_comparison():
+    # The car is capped from 48 A to 32 A at day 90 and a 15 mOhm fault
+    # appears at day 110. The trend must follow the new current rather than
+    # keep comparing the old 48 A ramps (which would read "stable").
+    fits = _trend_fits(n=131, days=130.0, sd=2.0, step_from_day=110.0, step_mohm=15.0)
+    for fit in fits:
+        if fit["ts"] >= fits[0]["ts"] + 90 * 86400:
+            fit["peak_a"] = 32.0
+    trend = circuit.impedance_trend(fits)
+    assert trend["typical_peak_a"] == 32.0 and trend["off_peak_n"] == 90
+    assert trend["rising"]
+    # A few capped sessions don't move the usual current: it moves once
+    # three in four recent sessions agree, and not before.
+    early = circuit.impedance_trend(fits[:100])
+    assert early["typical_peak_a"] == 48.8
+
+
+def test_a_confirmed_rise_holds_while_the_car_is_away():
+    # The step window ends at the newest charge: viewing the page three
+    # weeks after the last charge still shows the rise.
+    fits = _trend_fits(n=120, days=120.0, sd=1.0, step_from_day=90.0, step_mohm=8.0)
+    last = fits[-1]["ts"]
+    for days_away in (0.0, 21.0):
+        trend = circuit.impedance_trend(fits, now=last + days_away * 86400.0)
+        assert trend["rising"], days_away
+        assert trend["last_charge_ts"] == last
+
+
+def test_lookback_reaches_back_to_an_old_anchor():
+    now = 1_800_000_000.0
+    assert circuit.lookback_days(None, now) == circuit.LOOKBACK_DAYS
+    assert circuit.lookback_days(now - 30 * 86400.0, now) == circuit.LOOKBACK_DAYS
+    assert abs(circuit.lookback_days(now - 600 * 86400.0, now) - 601.0) < 1e-6
 
 
 def test_trend_needs_enough_history_and_respects_the_anchor():

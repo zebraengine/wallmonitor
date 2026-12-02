@@ -75,8 +75,10 @@ systemd service on an always-on box, see [Running wallmonitor](https://github.co
   weather
 - **Circuit resistance** — the resistance back to the transformer, read
   once per charge from the voltage sag as the current ramps up, with no
-  extra hardware; a loosening breaker or lug termination shows here in
-  ohms before it shows as heat
+  extra hardware; a breaker, lug or feeder termination that has gained
+  enough resistance to make several watts of heat shows as a rise on the
+  Alerts page within weeks (with an ambient sensor; a lead without one; no
+  notification yet), where the handle's temperature sensor can't see it
 - **Actionable notifications, local-only** — browser push and LAN
   webhook/self-hosted ntfy for phones, with a systemd + Docker deploy recipe
 - Resilience: seamless restarts, downtime recorded as explicit gap events,

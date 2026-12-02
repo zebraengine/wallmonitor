@@ -1958,9 +1958,9 @@ async function viewAlerts(root, rangeKey = "7d") {
   // never holds up the rest of the page.
   const circuitCard = chartCard("Circuit resistance per charge",
     "Resistance from the charger back to the utility transformer, read from how far the voltage sags as each " +
-    "charge ramps up. A loosening termination anywhere upstream (breaker, panel lugs, branch wiring) adds " +
-    "resistance here directly, before it shows as heat. The handle and cable sit downstream of the measurement; " +
-    "the heat-rise chart covers them.");
+    "charge ramps up. A loosening termination anywhere upstream (breakers, panel and subpanel lugs, feeder and " +
+    "branch wiring) adds resistance here directly; the handle's temperature sensor can't see heat at those. The " +
+    "handle and cable sit downstream of the measurement; the heat-rise chart covers them.");
   root.append(circuitCard.card);
   circuitCard.box.append(el("div", { class: "empty" }, "Fitting start-of-charge ramps…"));
   getJSON("/api/circuit").then((circ) => {
@@ -1972,47 +1972,95 @@ async function viewAlerts(root, rangeKey = "7d") {
       return;
     }
     const trend = circ.trend;
-    // Plot what the trend compares: ramps that reached the install's typical
-    // peak. Smaller ramps read systematically higher and would make the
-    // charge mix look like a change in the circuit.
-    const minPeak = trend && trend.min_peak_a != null ? trend.min_peak_a : 0;
-    const shown = circFits.filter((fit) => fit.peak_a >= minPeak);
+    // Plot what the trend compares: one median per session, since the
+    // verified-baseline anchor, at the install's typical charge current. Not
+    // zero-based: a few milliohms on a hundred is the whole story.
+    const shown = trend ? trend.points.map((point) => [point.ts, point.z_mohm])
+      : circFits.map((fit) => [fit.ts, fit.z_mohm]);
     lineChart(circuitCard.box, {
-      series: [{ name: "Resistance (mΩ)", color: colors.s1, points: shown.map((fit) => [fit.ts, fit.z_mohm]) }],
-      unit: "mΩ", digits: 1, zeroBase: true, height: 180,
+      series: [{ name: trend ? "Session median (mΩ)" : "Resistance (mΩ)", color: colors.s1, points: shown }],
+      unit: "mΩ", digits: 1, zeroBase: false, height: 180,
     });
     if (!trend) {
       circuitCard.card.append(el("div", { class: "note" },
         `${circFits.length} ramp${circFits.length === 1 ? "" : "s"} fitted. The trend needs at least 10 ` +
-        `spanning 14 days${circ.baseline_anchor_ts ? " since the verified-baseline anchor" : ""}.`));
+        `charges at the install's usual current spanning 14 days` +
+        `${circ.baseline_anchor_ts ? " since the verified-baseline anchor" : ""}.`));
       return;
     }
-    const [ciLo, ciHi] = trend.delta_ci95_mohm;
-    const floorPct = (trend.floor_mohm / trend.median_mohm) * 100;
-    const summary = `${fmtNum(trend.median_mohm, 1)} mΩ median over ${trend.n} ramps, ` +
-      `${fmtNum(trend.slope_mohm_per_month, 2)} mΩ/month (Δ ${fmtNum(trend.delta_mohm, 1)} mΩ over ` +
-      `${fmtNum(trend.span_days, 0)} days, 95% CI ${fmtNum(ciLo, 1)}..${fmtNum(ciHi, 1)}; a rise is called past ` +
-      `${fmtNum(trend.floor_mohm, 1)} mΩ, ${fmtNum(floorPct, 0)}% of the median)`;
+    const [ciLo, ciHi] = trend.delta_ci_mohm;
+    // A rise is called by the step check only (the newest two weeks against
+    // the first weeks after the baseline); the slope is context. The floor
+    // is the resistance that makes floor_w at the usual current.
+    const floorNote = `${fmtNum(trend.floor_mohm, 1)} mΩ, ${fmtNum(trend.floor_w, 0)} W at one termination at ` +
+      `${fmtNum(trend.typical_peak_a, 0)} A`;
+    const step = trend.step;
+    const stepHalf = step ? (step.ci_mohm[1] - step.ci_mohm[0]) / 2 : null;
+    const stepNote = step
+      ? `last ${fmtNum(step.days, 0)} days ${step.mohm >= 0 ? "+" : ""}${fmtNum(step.mohm, 1)} mΩ against the ` +
+        `first weeks after the baseline (±${fmtNum(step.se_mult, 0)} SE ${fmtNum(step.ci_mohm[0], 1)}..` +
+        `${fmtNum(step.ci_mohm[1], 1)})`
+      : `the step check needs at least 5 charges in the last 14 days`;
+    const awayDays = circ.server_ts && trend.last_charge_ts ? (circ.server_ts - trend.last_charge_ts) / 86400 : 0;
+    const awayNote = awayDays >= 2 ? ` (to the last charge, ${fmtNum(awayDays, 0)} days ago)` : "";
+    const summary = `${fmtNum(trend.median_mohm, 1)} mΩ median over ${trend.n} charges; ${stepNote}${awayNote}; ` +
+      `overall ${fmtNum(trend.slope_mohm_per_month, 2)} mΩ/month (Δ ${fmtNum(trend.delta_mohm, 1)} mΩ over ` +
+      `${fmtNum(trend.span_days, 0)} days, ±${fmtNum(trend.slope_se_mult, 0)} SE ${fmtNum(ciLo, 1)}..` +
+      `${fmtNum(ciHi, 1)}); floor ${floorNote}`;
+    const why = (trend.uncontrolled || []).includes("no_ambient")
+      ? "Not held against ambient, so a season can look like this; it can't be confirmed without an ambient sensor."
+      : trend.confirmed_now
+        ? "Confirmed on the latest charge only; it must hold over the last three to be called."
+        : "More charges will settle it.";
     circuitCard.card.append(el("div", { class: "note" },
       trend.rising
-        ? `Rising: ${summary}. Inspect the terminations between the charger and the panel.`
+        ? `Rising: ${summary}. Inspect the terminations from the charger back to the main panel.`
         : trend.lead
-          ? `Lead: ${summary}. Past the floor but not yet confirmed; more charges will settle it.`
-          : ciHi < 0
-            ? `Falling: ${summary}. Not a fault: most often the season, since copper's resistance falls as it cools.`
-            : `Stable: ${summary}.`));
+          ? `Lead: ${summary}. Past the floor but not confirmed. ${why}`
+          : ciHi < 0 && !(trend.covariates || []).length
+            ? `Falling: ${summary}. Not a fault: without an ambient term this is most often the season, since ` +
+              "conductor resistance falls as it cools."
+            : ciHi < 0
+              ? `Falling: ${summary}. Not a fault, but worth a look if it continues: a utility-side change ` +
+                "(a transformer swap, service work) moves this too."
+              : `Stable: ${summary}.`));
+    if (step && stepHalf > 2 * trend.floor_mohm) {
+      // Typical when the baseline was set in another season: the step then
+      // leans on the ambient correction and says less until the season
+      // comes round, rather than guessing.
+      const gap = step.ambient_gap_c;
+      circuitCard.card.append(el("div", { class: "note" },
+        `For now the step check can only confirm a change of about ${fmtNum(stepHalf, 0)} mΩ` +
+        (Math.abs(gap) >= 5
+          ? `: the last two weeks were ${fmtNum(Math.abs(gap), 0)} °C ${gap < 0 ? "colder" : "warmer"} than the ` +
+            "baseline weeks, so the comparison leans on the ambient correction. It sharpens as the season " +
+            "comes back towards the baseline's."
+          : ", because there are few charges in the last two weeks or they scatter widely.")));
+    }
     circuitCard.card.append(el("div", { class: "note" },
-      `Ramp-to-ramp scatter ±${fmtNum(trend.resid_sd_mohm, 1)} mΩ.` +
+      `Charge-to-charge scatter ±${fmtNum(trend.resid_sd_mohm, 1)} mΩ, from ${trend.ramps} ramps.` +
       (trend.ambient_coef_mohm_per_c != null
-        ? ` Held against garage air: ${fmtNum(trend.ambient_coef_mohm_per_c, 2)} ± ` +
-          `${fmtNum(trend.ambient_coef_se, 2)} mΩ per °C. Copper's resistance rises about 0.4% per °C, so a ` +
-          "small positive value is expected; without this term the seasons would read as a trend."
-        : " Not yet held against ambient: that needs a sensor covering most ramps across at least 4 °C.") +
+        ? (trend.ambient_bounded
+          ? " The fitted ambient term came out negative, which conductors don't do (a change overlapping the " +
+            "season can cause it), so the verdict was checked with no ambient effect and with the whole circuit " +
+            "following air temperature."
+          : "") +
+          ` Held against ambient: ${fmtNum(trend.ambient_coef_mohm_per_c, 2)} ± ` +
+          `${fmtNum(trend.ambient_coef_se, 2)} mΩ per °C. Conductor resistance rises about 0.4% per °C, so a ` +
+          "small positive value is expected; without this term the seasons would read as a trend. The sensor " +
+          "only tracks the conductors near it, so the correction is partial on a long or buried run."
+        : " Not yet held against ambient: that needs a sensor covering most charges across at least 4 °C.") +
       (trend.off_peak_n
-        ? ` ${trend.off_peak_n} smaller ramp${trend.off_peak_n === 1 ? "" : "s"} (peak under ` +
-          `${fmtNum(trend.min_peak_a, 0)} A) sit out: a short ramp reads higher, and the car and the amp ` +
-          "controller choose when those happen."
-        : "")));
+        ? ` ${trend.off_peak_n} ramp${trend.off_peak_n === 1 ? "" : "s"} away from the usual ` +
+          `${fmtNum(trend.typical_peak_a, 0)} A sit out: a different current is a different operating point.`
+        : "") +
+      (trend.scatter_rejected_n
+        ? ` ${trend.scatter_rejected_n} ramp${trend.scatter_rejected_n === 1 ? "" : "s"} too scattered about ` +
+          "the line to trust (most often a household load switching mid-ramp) sit out."
+        : "") +
+      " Intervals are nominal: charges share slow conditions, and a run buried or in a basement follows a " +
+      "temperature the sensor doesn't see, so an occasional false lead or rise is possible. " +
+      "See docs/circuit-resistance.md for what this can't see."));
   }).catch(() => {
     circuitCard.box.textContent = "";
     circuitCard.box.append(el("div", { class: "empty" }, "Circuit resistance is unavailable right now."));
