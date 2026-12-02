@@ -791,6 +791,31 @@ class Database:
             (t_from, t_to, t_from, width),
         )
 
+    def contactor_closes(self, t_from: float, t_to: float) -> list[float]:
+        """Timestamps in [t_from, t_to] where the contactor closes: a closed
+        sample whose predecessor in the window was open (or absent). Names
+        only ts and contactor_closed, so the raw JSON is never read."""
+        rows = self._rows(
+            """SELECT ts FROM (
+                   SELECT ts, contactor_closed AS closed,
+                          LAG(contactor_closed) OVER (ORDER BY ts) AS before
+                   FROM vitals_samples WHERE ts >= ? AND ts <= ?)
+               WHERE closed = 1 AND (before IS NULL OR before = 0)
+               ORDER BY ts""",
+            (t_from, t_to),
+        )
+        return [row["ts"] for row in rows]
+
+    def ramp_samples(self, t_from: float, t_to: float) -> list[dict]:
+        """Raw-resolution grid voltage, vehicle current and contactor state in
+        a short window, oldest first. Never bucketed: the circuit-resistance
+        fit needs every sample of a ~30 s current ramp."""
+        return self._rows(
+            "SELECT ts, grid_v, vehicle_current_a, contactor_closed FROM vitals_samples "
+            "WHERE ts >= ? AND ts <= ? ORDER BY ts",
+            (t_from, t_to),
+        )
+
     def sessions_range(self, t_from: float, t_to: float) -> list[dict]:
         """Sessions overlapping [t_from, t_to], newest first. A still-open
         session (end_ts NULL) is treated as extending to t_to, so a live

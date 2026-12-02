@@ -14,7 +14,7 @@ from importlib import resources
 
 from aiohttp import web
 
-from . import thermal
+from . import circuit, thermal
 from .db import Database
 from .poller import EventBus, Poller
 
@@ -265,6 +265,28 @@ def make_app(db: Database, bus: EventBus, poller: Poller | None) -> web.Applicat
     app.on_startup.append(warm_thermal)
     app.on_cleanup.append(stop_thermal)
 
+    # Circuit resistance per charge. A finished session's ramps never change,
+    # so their fits are cached by session id and only the open session is
+    # refitted. The first request fits the whole history (~5 s for 183
+    # sessions on a 4-core Intel N100); the lock makes a second caller wait
+    # for that pass and then read the warm cache instead of repeating it.
+    circuit_cache: dict = {}
+    circuit_lock = asyncio.Lock()
+
+    async def api_circuit(_request: web.Request) -> web.Response:
+        """Per-charge circuit resistance from start-of-charge ramps, and its
+        trend against the verified-baseline anchor."""
+        now = time.time()
+        async with circuit_lock:
+            fits = await asyncio.to_thread(circuit.impedance_fits, db, now, circuit.LOOKBACK_DAYS, circuit_cache)
+        anchor = await asyncio.to_thread(thermal.baseline_anchor, db)
+        return web.json_response({
+            "server_ts": now,
+            "fits": fits,
+            "trend": circuit.impedance_trend(fits, anchor),
+            "baseline_anchor_ts": anchor,
+        })
+
     async def api_thermal(request: web.Request) -> web.Response:
         """The full thermal picture: fitted model, live forecast, per-segment
         fits, drift verdict, baseline anchor. Also what the BLE amp
@@ -429,6 +451,7 @@ def make_app(db: Database, bus: EventBus, poller: Poller | None) -> web.Applicat
     app.router.add_get("/api/sessions/{id}", api_session_detail)
     app.router.add_get("/api/alerts", api_alerts)
     app.router.add_get("/api/thermal", api_thermal)
+    app.router.add_get("/api/circuit", api_circuit)
     app.router.add_post("/api/thermal/baseline-anchor", api_baseline_anchor)
     app.router.add_delete("/api/thermal/baseline-anchor", api_baseline_anchor)
     app.router.add_post("/api/ambient", api_ambient_ingest)

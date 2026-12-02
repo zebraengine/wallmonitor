@@ -1952,6 +1952,72 @@ async function viewAlerts(root, rangeKey = "7d") {
     });
   }
 
+  // Circuit resistance per charge: the electrical counterpart of the heat-rise
+  // watch, measured upstream of the charger where the heat-rise watch can't
+  // see. Fetched on its own, so a cold first fit (seconds on a long history)
+  // never holds up the rest of the page.
+  const circuitCard = chartCard("Circuit resistance per charge",
+    "Resistance from the charger back to the utility transformer, read from how far the voltage sags as each " +
+    "charge ramps up. A loosening termination anywhere upstream (breaker, panel lugs, branch wiring) adds " +
+    "resistance here directly, before it shows as heat. The handle and cable sit downstream of the measurement; " +
+    "the heat-rise chart covers them.");
+  root.append(circuitCard.card);
+  circuitCard.box.append(el("div", { class: "empty" }, "Fitting start-of-charge ramps…"));
+  getJSON("/api/circuit").then((circ) => {
+    const circFits = circ.fits || [];
+    if (!circFits.length) {
+      circuitCard.box.textContent = "";
+      circuitCard.box.append(el("div", { class: "empty" },
+        "No start-of-charge ramps fitted yet: each charge adds one once its current has ramped up."));
+      return;
+    }
+    const trend = circ.trend;
+    // Plot what the trend compares: ramps that reached the install's typical
+    // peak. Smaller ramps read systematically higher and would make the
+    // charge mix look like a change in the circuit.
+    const minPeak = trend && trend.min_peak_a != null ? trend.min_peak_a : 0;
+    const shown = circFits.filter((fit) => fit.peak_a >= minPeak);
+    lineChart(circuitCard.box, {
+      series: [{ name: "Resistance (mΩ)", color: colors.s1, points: shown.map((fit) => [fit.ts, fit.z_mohm]) }],
+      unit: "mΩ", digits: 1, zeroBase: true, height: 180,
+    });
+    if (!trend) {
+      circuitCard.card.append(el("div", { class: "note" },
+        `${circFits.length} ramp${circFits.length === 1 ? "" : "s"} fitted. The trend needs at least 10 ` +
+        `spanning 14 days${circ.baseline_anchor_ts ? " since the verified-baseline anchor" : ""}.`));
+      return;
+    }
+    const [ciLo, ciHi] = trend.delta_ci95_mohm;
+    const floorPct = (trend.floor_mohm / trend.median_mohm) * 100;
+    const summary = `${fmtNum(trend.median_mohm, 1)} mΩ median over ${trend.n} ramps, ` +
+      `${fmtNum(trend.slope_mohm_per_month, 2)} mΩ/month (Δ ${fmtNum(trend.delta_mohm, 1)} mΩ over ` +
+      `${fmtNum(trend.span_days, 0)} days, 95% CI ${fmtNum(ciLo, 1)}..${fmtNum(ciHi, 1)}; a rise is called past ` +
+      `${fmtNum(trend.floor_mohm, 1)} mΩ, ${fmtNum(floorPct, 0)}% of the median)`;
+    circuitCard.card.append(el("div", { class: "note" },
+      trend.rising
+        ? `Rising: ${summary}. Inspect the terminations between the charger and the panel.`
+        : trend.lead
+          ? `Lead: ${summary}. Past the floor but not yet confirmed; more charges will settle it.`
+          : ciHi < 0
+            ? `Falling: ${summary}. Not a fault: most often the season, since copper's resistance falls as it cools.`
+            : `Stable: ${summary}.`));
+    circuitCard.card.append(el("div", { class: "note" },
+      `Ramp-to-ramp scatter ±${fmtNum(trend.resid_sd_mohm, 1)} mΩ.` +
+      (trend.ambient_coef_mohm_per_c != null
+        ? ` Held against garage air: ${fmtNum(trend.ambient_coef_mohm_per_c, 2)} ± ` +
+          `${fmtNum(trend.ambient_coef_se, 2)} mΩ per °C. Copper's resistance rises about 0.4% per °C, so a ` +
+          "small positive value is expected; without this term the seasons would read as a trend."
+        : " Not yet held against ambient: that needs a sensor covering most ramps across at least 4 °C.") +
+      (trend.off_peak_n
+        ? ` ${trend.off_peak_n} smaller ramp${trend.off_peak_n === 1 ? "" : "s"} (peak under ` +
+          `${fmtNum(trend.min_peak_a, 0)} A) sit out: a short ramp reads higher, and the car and the amp ` +
+          "controller choose when those happen."
+        : "")));
+  }).catch(() => {
+    circuitCard.box.textContent = "";
+    circuitCard.box.append(el("div", { class: "empty" }, "Circuit resistance is unavailable right now."));
+  });
+
   root.append(el("h2", {}, "Alert history"));
   root.append(presetRow(RANGE_PRESETS.slice(2), rangeKey, (key) => render("alerts", key)));
   const wrap = el("div", { class: "tbl-wrap" });
