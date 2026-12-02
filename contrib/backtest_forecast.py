@@ -144,7 +144,7 @@ class Run:
     window_c: float | None = None  # the same fit over the fitter's prefix window — what the model learns from
     last_c: float | None = None  # median handle over the run's last 3 min — model-free
     max_c: float | None = None
-    sensor_ambient_c: float | None = None  # LAN/car sensor at the run's start
+    sensor_ambient_c: float | None = None  # LAN/car sensor at the run's start: its newest sample, as live
     idle_ambient_c: float | None = None  # from the idle handle before the session (first run)
     implied_ambient_c: float | None = None  # this run's own trajectory, through the current law
     kind: str = ""  # cold_start | warm_start | step_down | step_up
@@ -374,7 +374,10 @@ def build_runs(db: Database, sess: dict, params: thermal.ThermalParams, observe_
         )
         observe_plateau(run, truth_tau, observe_tau, truth)
         project_cut_short(run, truth_tau)
-        measured = thermal._measured_ambient(db, run.start_ts - thermal.MEASURED_AMBIENT_WINDOW_S, run.start_ts + 60)
+        # The newest sample at the change, as the live forecast reads it
+        # (thermal._latest_measured_ambient) — not a smoothed median, which on
+        # one install read 0.7 C warmer than what the service actually used.
+        measured = thermal._latest_measured_ambient(db, run.start_ts)
         run.sensor_ambient_c = measured[0] if measured is not None else None
         if index == 0:
             run.idle_ambient_c = thermal._ambient_before(db, sess["start_ts"], idle_model)

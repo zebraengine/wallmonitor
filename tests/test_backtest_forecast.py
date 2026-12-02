@@ -5,7 +5,6 @@ forecast against them, and score the cross-current prediction at the step
 from what was known at the change."""
 
 import importlib.util
-import math
 import pathlib
 import sys
 import time
