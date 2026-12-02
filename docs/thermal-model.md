@@ -225,6 +225,69 @@ below 48 A, and the whole-run τ ran 1–2 min longer than the 30-minute fit
 windows', which is where the mature trajectory's residual 1 °C comes
 from.
 
+### An ambient term, tested twice and rejected
+
+The obvious fix for a forecast that runs hot on warm days is a term in the
+rise law for air temperature:
+`rise(I, a) = rise_ref · (I/48)^n + k · (a − 25)`. It was built in
+September on the first, censored pass (k = 0.25 ± 0.13 °C per °C) and
+parked when the de-censored pass above found no air effect at full-rate
+cold starts.
+
+Re-run on 175 sessions in December, the backtest showed cold starts
+optimistic by a median 3.6 °C, worsening by about 0.24 °C per °C of air,
+which looked like the term was justified after all. An independent review
+of that run took it apart. What it found:
+
+- **The backtest is not walk-forward.** Each session is scored with
+  parameters fitted from every other session, later ones included, so
+  August through October were scored with a model learned mostly from
+  November. A rough walk-forward rescore cut the median cold-start error
+  from about −3.5 °C to about −0.6 °C.
+- **The truth outlasts the model.** The model learns from roughly the
+  first 30 minutes of a run, but truth is a fit to the whole run, which
+  keeps creeping up. On the same cold starts, the 30-minute plateau reads a
+  median 1.5 °C below the whole-run truth, and 3.4 °C below it beyond
+  90 minutes. That is a second, slower warming mode, not air temperature.
+- **No air effect at fixed current.** At 45 A and above, the air slope is
+  0 to −0.3 °C per °C, inseparable from date (air and date correlate at
+  r = −0.79). It even changes sign from month to month.
+- **The cut-short runs are biased too.** Their trajectory projection
+  under-reads the eventual plateau more on cool days (about 3 °C at 10 °C,
+  about 0 at 30 °C), which by itself produces part of the apparent slope.
+  So the air effect didn't actually survive the de-censoring.
+- **A constant offset beats the term out of sample.** In leave-one-week-out
+  scoring at full rate, an offset alone cut the median bias from −2.9 °C to
+  −0.1 °C. Adding k · air made it worse (−1.2 °C).
+
+What the data does support is in-session history:
+
+- long runs that keep climbing past 30 minutes;
+- warm-cable probes running 3–6 °C hotter than cold-cable ones at the same
+  current;
+- the forecast optimistic on long, cool-air runs when scored against the
+  handle's own final minutes.
+
+The hot regime is barely observed. Of 44 first runs above 28 °C air, only
+12 could be scored, and the trips of the first weeks have no sensor
+reading.
+
+So the ambient term is not adopted. The candidate model is a second, slower
+time constant. Before any model change:
+
+1. The backtest needs walk-forward scoring, and needs to report the
+   30-minute plateau beside both truths.
+2. The probes need to be paired: cold and warm cable at the same current,
+   within 48 h and 3 °C of air, after a fixed pre-heat, held at least an
+   hour, about five pairs per current.
+
+A change then has to show:
+
+- median bias within ±1 °C in every air band and every month;
+- no more than 30 % of runs optimistic by more than 2 °C;
+- better out-of-sample accuracy than a constant offset;
+- nothing worse on tripped runs or step-downs.
+
 ## Degradation watch
 
 The same per-segment fits feed a trend. Rising heat at unchanged current
