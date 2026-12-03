@@ -175,9 +175,28 @@ the whole run, or with `--truth last` the handle's own final minutes — the
 two bracket the answer), and scores two things against it: the live
 forecast tick by tick as the current holds, and — at every current change
 and session start — the plateau that would have been predicted at the new
-current from each ambient on offer under each current law, with the scored
-session left out of the fit. Errors are predicted minus actual; negative is
-optimistic, the direction that trips the charger.
+current from each ambient on offer under each current law. Errors are
+predicted minus actual; negative is optimistic, the direction that trips
+the charger.
+
+Each session is scored **walk-forward**: with the parameters the live
+service would have had when it started under today's code, fitted from the
+newest 40 sessions that had finished by then. That replays today's fitter
+over the past, not what the service actually forecast then. (`--params leave-one-out` keeps the older scoring, which
+used every other session's fits, later ones included; see
+[below](#an-ambient-term-tested-twice-and-rejected) for what that did.)
+Every observed truth also carries its **window plateau**, a plain
+exponential over only the ~30 minutes the model's fitter sees, so the
+closing summary can split each full-rate cold-start error roughly into
+*model − window* (mostly the parameters) and *window − truth* (the handle
+kept warming after the window, or the garage did). A long run that a single
+exponential can't fit takes its last minutes as truth, rather than being
+demoted to a proxy, since those are the runs with the most slow warming.
+The summary is reported by month, air band and run length, with the
+parameters each stratum was scored with, a week-block bootstrap interval
+on the bias, and a constant-offset baseline learned from the newest
+earlier truths of the same kind: the acceptance criteria below are read
+off it.
 
 **The history is not a neutral sample, and the tool has to say so.** The
 current and the ambient a run happened at were chosen by the controller
@@ -287,6 +306,122 @@ A change then has to show:
 - no more than 30 % of runs optimistic by more than 2 °C;
 - better out-of-sample accuracy than a constant offset;
 - nothing worse on tripped runs or step-downs.
+
+### What walk-forward scoring showed
+
+Re-scored walk-forward on the same install (December, full-rate cold
+starts, with the long runs kept as truth, and the air sensor read as the
+live forecast reads it: its newest sample, a median 0.7 °C cooler than the
+smoothed median an earlier run used), and checked by the same independent
+review:
+
+- **Leave-one-out flattered the warm months.** It scored August to October
+  with parameters learned mostly in November. On an earlier run (before
+  long runs were kept as truth) that read −3.4 °C before November where
+  walk-forward read about 0; leave-one-out has not been rerun since. On
+  the final walk-forward run the median is −1.6 °C before November (23
+  runs) and −4.0 °C from November (22 runs, 9 of them an hour or more).
+  The learned rise at 48 A stepped from about 36 °C to about 31 °C in
+  early November. A model trained on the previous, warmer month errs on
+  the safe side in a cooling season, so this lag will run the other way
+  in a warming one.
+- **The deployed forecast does not meet its own criteria.** Over 45 runs
+  the median is −2.5 °C, but the 95 % interval (−4.2 to +0.4) includes
+  zero, so the failure is in the strata: November, runs over 45 minutes,
+  and every air band.
+- **The error grows with run length**, and the growth is after the window:
+
+  | Run length | Runs | Error | Model − window | Window − truth |
+  |---|---|---|---|---|
+  | under 45 min | 23 | −1.2 °C | +0.7 | −1.0 |
+  | 45–60 min | 9 | −3.9 °C | −1.8 | −2.0 |
+  | an hour or more | 13 | −5.4 °C | +0.7 | −3.9 |
+
+  The error grows the same way within November alone, at one rise of
+  about 31 °C: −1.6, −2.1 and −4.2 °C (7, 5 and 9 runs). Model − window
+  shows no trend. A constant offset leaves long runs about 2.6 °C
+  optimistic. This is consistent with a slow second mode. The garage air
+  did not drift enough to explain it: across the 17 logged runs of an
+  hour or more, 16 moved within ±1.1 °C between start and end and one
+  +3.5 °C, against misses of 2–9 °C. The sensor reads the garage's free
+  air, not the air at the handle, and no long run happened in warm air,
+  so the cause is still not isolated.
+- **The air effect and warm-weather safety are unresolved.** The warmest
+  third of runs (air ≥ 20.8 °C) reads about 3 °C optimistic, against about
+  1.3 °C for the other two. On an earlier run the air slope within each
+  parameter regime was about −0.15 to −0.23 °C per °C, with three hot
+  September evenings looking like a sensor problem; air and date move
+  together. July, when most trips happened, has no sensor readings and
+  cannot be scored.
+
+### What the logged forecasts showed
+
+The backtest replays today's code. `contrib/score_logged_forecasts.py`
+scores what actually ran: the forecasts the poller logged every 30 s while
+charging, about 20,000 from 8 August to 2 December, with whatever code and
+parameters were live that day.
+
+- **For the 80 % of controller actions that can be compared, the log is
+  what the controller saw.** Of 504 cap and restore events, 405 have a
+  logged row in the 30 s before them on the same basis, and their steady
+  states agree to a median 0.1 °C (1 % over 1 °C). 34 differ in basis,
+  where the two caught opposite sides of a current change, and 65 have no
+  logged row before them. Only the steady state is compared.
+- **The replay describes the live parameters from 14 September on.** Before
+  that release the live exponent was the I² prior, against a fitted one in
+  the replay, and the live rise ran 1.5 °C higher. At session starts the
+  live and replay plateaus differ by a median −0.1 °C, but by more than
+  1 °C in 46 of 143 starts and more than 2 °C in 14.
+- **At the start of a full-rate charge the forecast tracks the next 20
+  minutes on the median**: the handle 5, 10 and 20 minutes ahead predicted
+  to −0.1, +0.4 and −0.1 °C, though 1 run in 10 misses the 20-minute
+  reading by more than 4 °C, and 20 hot starts capped within 4 minutes
+  have no score. Against where long runs end up it is 5.4 °C low (12 runs,
+  all late September to November).
+- **Mid-charge forecasts under-read what comes next.** At 10 and 20
+  minutes into a run, the handle 20 minutes ahead was predicted about
+  2 °C too low (about half the time by more than 2 °C). In every one of
+  17 full-rate runs of an hour or more, the forecasts at 10 and 20 minutes
+  sat below a temperature the handle later reached, by a median 4.6–5.4 °C.
+  That check needs no model of the plateau: a warming handle approaches
+  its plateau from below.
+- **The single-tau shape is wrong both ways.** The first trajectory forecast
+  (~2 minutes in) over-reads the next 20 minutes by about 3–4 °C, yet is
+  the closest of all to where long runs end. Early it projects too high;
+  later too low.
+- **The step-down forecast's short-horizon bias moved with the 14 September
+  release**: the model forecast at a step-down predicted the next 10
+  minutes about 4–5 °C too low before it (11 and 8 runs) and about 1 °C
+  too high after (13 runs, still 15 % optimistic by more than 2 °C). The
+  earlier runs were all August-to-mid-September heat, so season moved too.
+  The plateau error at step-downs remains: today's code, replayed, is
+  about 4 °C optimistic there. At full-rate cold starts there was no
+  comparable change.
+- **Near misses were mostly step-downs.** In the warming step-downs that
+  climbed to 62–64.6 °C after a full-rate stretch, the model forecast at
+  the step had read 52–58 °C: the heat already in the cable, which a
+  single time constant does not carry.
+- **No trip since logging began.** 45 warming runs came within 3 °C of the
+  trip point (22 in August, 17 in September, 6 in October, none since
+  16 October). Will-trip precision cannot be measured: the controller
+  acted on its own calls.
+
+Next:
+
+1. Long cold probes at 40 A, held 75 minutes (see
+   [amp control](amp-control.md#long-cold-probes-measuring-the-slow-mode)),
+   with full-rate cold starts truncated to 75 minutes as the comparison.
+   Per run: the excess of the last minutes over the window plateau, with
+   air drift and the handle's start offset under 1 °C. Abandoned probes are
+   analysed truncated rather than dropped.
+2. Build a second, slower time constant only if all three hold:
+   - the 40 A excess is at least 2 °C, with an interval that excludes zero;
+   - the 40 A / 48 A ratio is consistent with the current law;
+   - the two-mode model, scored walk-forward, brings runs of an hour or
+     more from −5.4 °C to within ±1.5 °C, doesn't hurt runs under 45
+     minutes, and beats a run-length offset.
+
+   Otherwise, ship the offset or a margin.
 
 ## Degradation watch
 

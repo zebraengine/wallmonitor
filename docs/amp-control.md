@@ -202,6 +202,40 @@ cooling season that is also a fixed-current sweep across a 15 °C ambient
 range — the test of an ambient effect that a summer's worth of controller-
 chosen history could not provide.
 
+### Long cold probes: measuring the slow mode
+
+The forecast's single time constant under-reads long runs (see
+[the thermal model](thermal-model.md#what-the-logged-forecasts-showed)): the
+handle keeps warming for an hour or more after the ~30 minutes the model
+learns from. A long probe at one current from a cold cable measures that
+directly:
+
+```bash
+sudo ./deploy/install-derate-amp-control.sh --tesla-ble http://<esp32-host> \
+  --probe-amps 40 --probe-cable cold --probe-hold-min 75 --probe-interval-days 2.5
+```
+
+- **One condition, so set the interval.** With a single current and
+  condition the plan counts as complete from the start, and the cadence
+  falls back to `--probe-interval-days` (default 30).
+- **2.5 days, not 3.** The cadence is anchored at the probe session's start,
+  and a cold probe can only begin in a session's first three minutes, so a
+  three-day interval skips a plug-in that comes a few minutes earlier than
+  three days on.
+- **40 A.** Its plateau stays well under the trip point in warm air too, and
+  it stays out of the backtest's full-rate group. Against 48 A cold starts it
+  also tests whether the slow warming scales with current: a resistive
+  mechanism gives about 0.68 of the 48 A excess at 40 A.
+- **75 minutes.** At 40 A that is about 62 full-rate minutes of energy, which
+  about four in five cold-start sessions on one install deliver. A longer
+  hold adds little: the slow mode's amplitude and time constant can't be
+  separated within one run, so a run gives its excess over the window
+  plateau at 75 min and its end slope.
+
+Aim for 8–10 completed probes, about five weeks, then lengthen the interval
+through the warm season. The backtest reports holds of an hour or more as
+their own group (`40A cold 60+ min`), apart from the 40-minute probes.
+
 The probe is off unless `--probe-amps` is set. An install whose charges
 already run unregulated at full rate does not need one; `regulated_n` on the
 Alerts page says whether yours does.
