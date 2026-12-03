@@ -122,6 +122,7 @@ SUMMARY_METHOD = "sensor/n"  # the deployed forecast's own prediction at a sessi
 OFFSET_MIN_PRIOR = 5  # earlier truths needed before the offset baseline predicts
 OFFSET_WINDOW = 15  # ...and it learns from at most this many newest ones, so it can follow a step
 SPAN_BANDS_MIN = ((0.0, 45.0), (45.0, 60.0), (60.0, 1e9))
+LONG_PROBE_S = 3600.0  # probes held this long are grouped apart from the short ones
 BOOTSTRAP_MIN_BLOCKS = 8  # fewer weeks than this and the interval means little: none is printed
 BOOTSTRAP_N = 2000
 BOOTSTRAP_BLOCK_S = 7 * 86400.0  # errors a week apart share weather and charging habits; resample weeks
@@ -179,7 +180,7 @@ class BoundaryScore:
     kind: str
     probe: bool
     hot: bool
-    probe_condition: str | None  # "32A cold" etc., for grouping
+    probe_condition: str | None  # "32A cold", "40A cold 60+ min" etc., for grouping
     from_a: float | None
     to_a: float
     actual_c: float
@@ -459,7 +460,10 @@ def score_boundary(run: Run, prev: Run | None, laws: dict[str, thermal.ThermalPa
         return None
     return BoundaryScore(
         run.session_id, run.kind, run.probe, run.hot,
-        f"{round(run.current_a):d}A {run.probe_cable}" if run.probe else None,
+        # Long holds are their own group: truth depends on run length, so 40-min
+        # and 75-min probes at one condition must not be pooled.
+        (f"{round(run.current_a):d}A {run.probe_cable}{' 60+ min' if run.span_s >= LONG_PROBE_S else ''}"
+         if run.probe else None),
         prev.current_a if prev is not None else None, run.current_a, actual, predictions, se,
         start_ts=run.start_ts, ambient_c=run.sensor_ambient_c,
         window_c=run.window_c if se is None else None,

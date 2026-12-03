@@ -267,3 +267,19 @@ def test_leave_one_out_scores_the_earliest_session_with_later_fits(db, tmp_path)
     assert bt.main(["--db", str(tmp_path / "test.db"), "--json", str(out)]) == 0
     walked = json.loads(out.read_text())
     assert walked["boundaries"] == [] and len(walked["warmup_sessions"]) == 5
+
+
+def test_long_probes_are_grouped_apart_from_short_ones(db, tmp_path):
+    now = time.time()
+    for i in range(4):
+        _seed(db, now - (12 - i) * 14400, ambient_c=25.0, steps=[(48.6, 2400)])
+    short, long_ = now - 5 * 14400, now - 2 * 14400
+    _seed(db, short, ambient_c=25.0, steps=[(40.0, 2400)])
+    _seed(db, long_, ambient_c=25.0, steps=[(40.0, 4500)])
+    for start in (short, long_):
+        db.add_event(start - 10, "amp_capped", {"to_a": 40.0, "probe": {"amps": 40.0, "cable": "cold"}})
+    out = tmp_path / "bt.json"
+    assert bt.main(["--db", str(tmp_path / "test.db"), "--json", str(out), "--min-prior-fits", "1"]) == 0
+    import json
+    conditions = {b["probe_condition"] for b in json.loads(out.read_text())["boundaries"] if b["probe"]}
+    assert conditions == {"40A cold", "40A cold 60+ min"}

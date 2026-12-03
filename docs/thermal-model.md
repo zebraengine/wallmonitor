@@ -408,11 +408,20 @@ parameters were live that day.
 
 Next:
 
-1. Lengthen the cold probes to 60–90 minutes at a fixed current, which
-   measures the slow mode directly. Pair them with warm probes only if it
-   turns out large.
-2. A second, slower time constant in the model, judged by both tools
-   against the criteria above.
+1. Long cold probes at 40 A, held 75 minutes (see
+   [amp control](amp-control.md#long-cold-probes-measuring-the-slow-mode)),
+   with full-rate cold starts truncated to 75 minutes as the comparison.
+   Per run: the excess of the last minutes over the window plateau, with
+   air drift and the handle's start offset under 1 °C. Abandoned probes are
+   analysed truncated rather than dropped.
+2. Build a second, slower time constant only if all three hold:
+   - the 40 A excess is at least 2 °C, with an interval that excludes zero;
+   - the 40 A / 48 A ratio is consistent with the current law;
+   - the two-mode model, scored walk-forward, brings runs of an hour or
+     more from −5.4 °C to within ±1.5 °C, doesn't hurt runs under 45
+     minutes, and beats a run-length offset.
+
+   Otherwise, ship the offset or a margin.
 
 ## Degradation watch
 
