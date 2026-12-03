@@ -555,6 +555,78 @@ The **rise-vs-ambient scatter** on the same page shows the shape:
   starts sooner;
 - an **elevated-but-flat** cloud is the genuine added-resistance signature.
 
+### What the air slope turned out not to be
+
+By December 2026, one install's watch had sat at a lead for months, with
+rise climbing about +0.33 °C per °C of garage air. That was measured
+within single weeks at full current, so it was not the calendar. Each
+candidate explanation was tested against its own data, read-only:
+
+- **Not the sensor's siting.** At idle, the handle tracks the sensor day to
+  day: the idle offset against air is −0.014 °C/°C on daily means, and the
+  monthly means sit at 1.6–1.8 °C from 28 °C air down to 8 °C. The fitted
+  idle slope (−0.124) is mostly the handle lagging diurnal swings, so it
+  bites only on proxy-ambient fits.
+- **Not heat soak.** Hours since the previous charge, the previous
+  charges' I² dose, and the garage's last 6/24/72 h of air all leave the
+  slope where it is.
+- **Not the fit's window,** at least not mainly. On runs over an hour, the
+  window plateau's shortfall from the end of the run moves −0.05 to −0.12
+  per °C, which is not resolved.
+- **Not storms, rain, sun or wind.** Joined to the nearest airport station's
+  hourly reports and to the household PV output as a sunshine meter, no
+  weather measure explains it. Removing every rain- or thunder-day charge
+  makes it larger. Too few charges fell near thunder to say whether a
+  storm itself moves a reading.
+- **Not the car,** as far as its logs show. Drive history, state of charge
+  and the car's own thermometers all failed; battery conditioning isn't
+  logged, so it remains untested.
+- **Not a door left open.** Neither air choppiness nor humidity swings during
+  the window explain anything.
+
+Copper's temperature coefficient, net of radiation, predicts about 0 to
++0.13, so roughly 0.2 is still unexplained. Two shapes matter for any rule
+built on it:
+
+- **The hot end.** Every charge in air of 30 °C or more read below the line,
+  one by 11 °C, so a straight line in air is the wrong shape there.
+- **The specification dependence.** The watch's delta moved between −0.2
+  and −1.8 °C depending on how current was modelled.
+
+### Leads registered for a retest
+
+The same search turned up three leads it could neither explain nor tell
+from chance:
+
+- **Barometric pressure,** about −0.16 °C per hPa within weeks. That is ten
+  times what thinner air could do, and it rests on four charges.
+- **Pressure a day earlier,** which predicted better than concurrent
+  pressure.
+- **Grid voltage,** about +0.6 °C/V. This one turned up while looking for
+  something else.
+
+Searching further on the same charges would only find more patterns, so
+the test was written down before the data that decides it existed.
+`contrib/prereg_air_leads.py` is that analysis, frozen; changing it
+changes the test.
+
+- **Data:** full-current, free-running charges from 2026-12-02 20:00 US
+  Eastern on.
+- **Primary:** `rise_ref_c ~ garage air + garage pressure + week fixed
+  effects`. Garage pressure is the median over the 15 minutes up to the
+  charge start.
+- **One look,** once there are at least 75 charges across at least 10 weeks.
+- **Confirmed** if the pressure coefficient is ≤ −0.08 °C/hPa, its t ≤ −2.7,
+  and it is below the 5th percentile of a day-shift null: the same fit with
+  each charge's pressure taken from 4–60 days away.
+- **Refuted** if it is ≥ −0.03. Anything between is inconclusive.
+- **Secondary, reported with no verdict:** pressure 24 h earlier; grid
+  voltage over the fit window; start hour as sin/cos. Also a rain flag
+  from the nearest station (−3 h to +1 h), which needs that station's
+  data and is not in the script.
+
+Probe charges are not full-current and are analysed separately.
+
 ### What the watch cannot do, and what to charge to fix it
 
 Everything above measures a plateau the charger allowed. On an install
