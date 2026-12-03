@@ -547,13 +547,90 @@ confounder is not the same as understanding it.
 
 The **rise-vs-ambient scatter** on the same page shows the shape:
 
-- a cloud **sloping upward with ambient** exposes an environment effect —
-  multi-day heat soak of cable and structure in an uninsulated garage;
+- a cloud **sloping upward with ambient** exposes an environment effect
+  the model does not carry. Heat soak was the first suspect, and on one
+  install it was ruled out ([below](#what-the-air-slope-turned-out-not-to-be));
 - a cloud **sloping downward** is the signature of a handle held at a
   fixed temperature by something — most often charger regulation that the
   free-plateau gate did not catch, since a hotter garage means the trim
   starts sooner;
 - an **elevated-but-flat** cloud is the genuine added-resistance signature.
+
+### What the air slope turned out not to be
+
+By December 2026, one install's watch had sat at a lead for months, with
+rise climbing about +0.33 °C per °C of garage air. That was measured
+within single weeks at full current, so it was not the calendar.
+
+It is not the same quantity as the forecast's "no air effect at fixed
+current" ([An ambient term, tested twice and
+rejected](#an-ambient-term-tested-twice-and-rejected)). That slope is the
+whole-run plateau of cold starts, pooled across months, where air and date
+move together and cannot be told apart. This one is the watch's
+window-plateau rise, compared only within single weeks. Whether the two
+differ because of what they measure, or because one of them is the
+artefact, is not settled.
+
+Each candidate explanation was tested against its own data:
+
+- **Not the sensor's siting.** At idle, the handle tracks the sensor day to
+  day: the idle offset against air is −0.014 °C/°C on daily means, and the
+  monthly means sit at 1.6–1.8 °C from 28 °C air down to 8 °C. The fitted
+  idle slope (−0.124) is mostly the handle lagging diurnal swings, so it
+  bites only on proxy-tier fits.
+- **Not heat soak.** Hours since the previous charge, the previous
+  charges' I² dose, and the garage's last 6/24/72 h of air all leave the
+  slope where it is.
+- **Probably not the fit's window.** On runs over an hour, the window
+  plateau's shortfall from the end of the run moves −0.05 to −0.12 per °C.
+  That could account for up to about +0.1 of the slope; it is not
+  resolved.
+- **Not storms, rain, sun or wind.** Joined to a nearby weather station's
+  hourly reports and to the household PV output as a sunshine meter, no
+  weather measure explains it. Removing every rain- or thunder-day charge
+  makes it larger. Too few charges fell near thunder to say whether a
+  storm itself moves a reading.
+- **Not the car,** as far as its logs show. Drive history, state of charge
+  and the car's own thermometers all failed; battery conditioning isn't
+  logged, so it remains untested.
+- **Not a door left open.** Neither air choppiness nor humidity swings during
+  the window explain anything.
+
+Copper's temperature coefficient, net of radiation, predicts about 0 to
++0.13, and the fit's window perhaps up to +0.1 more, so at least 0.1 and
+more likely 0.2 or more is still unexplained. Two shapes matter for any rule
+built on it:
+
+- **The hot end.** Every charge in air of 30 °C or more read below the line,
+  one by 11 °C, so a straight line in air is the wrong shape there.
+- **The specification dependence.** The watch's delta moved between −0.2
+  and −1.8 °C depending on how current was modelled.
+
+### Leads left open
+
+The same search turned up two leads, and a variant of one, that it could
+neither explain nor tell from chance:
+
+- **Barometric pressure,** about −0.16 °C per hPa within weeks. That is
+  roughly ten times what thinner air could do, and four charges carry most
+  of it.
+- **Pressure a day earlier,** which predicted better than concurrent
+  pressure. It is a variant of the first lead, not an independent one.
+- **Grid voltage,** about +0.6 °C/V. This one turned up while looking for
+  something else.
+
+They are recorded, not pursued. Searching further on the same charges
+would mostly turn up more patterns of the same kind, with no way to tell
+them from chance. A fresh-data retest would need a year or more of
+full-current charges at one or two a week.
+
+The consequence, stated plainly: while the cause is unknown, an install
+with a slope like this one (0.33, past the 0.3 confound threshold) keeps
+the watch's verdict capped at a lead. Finding the cause is what would lift
+that cap, but the watch's resolution on such an install (±5–8 °C over months on this one) is
+coarser than the change worth warning about, so the retest is not worth
+its year. Garage pressure is logged where the sensor reports it, and grid
+voltage always, so the question stays open at no cost.
 
 ### What the watch cannot do, and what to charge to fix it
 
