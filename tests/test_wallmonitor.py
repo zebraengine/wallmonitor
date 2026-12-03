@@ -1354,25 +1354,9 @@ async def test_thermal_baseline_anchor(db):
     assert "baseline_anchor_set" in kinds and "baseline_anchor_cleared" in kinds
 
 
-async def test_thermal_drift_poller_alert(db):
-    now = time.time()
-    rises = [36.0, 36.5, 35.8, 36.2, 42.0, 41.5, 42.3]
-    for i, rise in enumerate(rises):
-        _seed_thermal_session(db, now - (len(rises) - i) * 7200, ambient_c=25.0, rise_ref_c=rise)
-    cfg = Config(host="127.0.0.1:1")
-    bus = EventBus()
-    async with aiohttp.ClientSession() as client:
-        poller = Poller(cfg, db, bus, client)
-        await poller.recheck_thermal_drift(now)
-    alerts = db.active_alerts()
-    assert any(alert["alert"] == thermal.DRIFT_ALERT and alert["source"] == "monitor" for alert in alerts)
-    events = db.events_range(now - 1, now + 1)
-    assert any(event["kind"] == "thermal_drift" for event in events)
-
-
-async def _drift_notification(db, rises):
-    """Seed sessions with the given fitted rises, run the drift recheck, and
-    return the single (kind, body, detail) the poller tried to send."""
+async def _drift_pushes(db, rises):
+    """Seed sessions with the given fitted rises, refresh the poller's fits
+    and return what it tried to push."""
     now = time.time()
     for i, rise in enumerate(rises):
         _seed_thermal_session(db, now - (len(rises) - i) * 7200, ambient_c=25.0, rise_ref_c=rise)
@@ -1384,66 +1368,248 @@ async def _drift_notification(db, rises):
             sent.append((kind, body, detail))
 
         poller._notify = capture
-        await poller.recheck_thermal_drift(now)
-        # A second recheck with nothing new must not push again.
-        await poller.recheck_thermal_drift(now + 1)
-    assert len(sent) == 1
-    return sent[0]
+        await poller.refresh_thermal_fits(now)
+        assert poller._params is not None  # the forecast's fit is still refreshed
+    return sent
 
 
-async def test_thermal_drift_confirmed_notifies_high_priority(db):
-    # Tight baseline, tight recent, big step: the interval clears zero, and
-    # that is the verdict worth interrupting a phone for.
-    kind, body, detail = await _drift_notification(db, [36.0, 36.5, 35.8, 36.2, 42.0, 41.5, 42.3])
-    assert detail["drifting"] is True and kind == "thermal_drift"
-    assert "statistically confirmed" in body
-    assert Poller.NTFY_PRIORITY[kind] == "high"
-    assert any(a["alert"] == thermal.DRIFT_ALERT for a in db.active_alerts())
-
-
-async def test_thermal_drift_lead_notifies_default_priority(db):
-    # Scattered baseline, modest step past the floor: the interval straddles
-    # zero. With ~3.4 C session-to-session scatter the 2.5 C floor sits near
-    # one sigma, so this is a lead for the dashboard and a quiet push that
-    # says what it would take to confirm — not an alert.
-    kind, body, detail = await _drift_notification(db, [31.0, 38.0, 33.0, 38.0, 32.0, 37.0, 39.5, 38.0, 39.0])
-    assert detail["lead"] is True and detail["drifting"] is False
-    assert kind == "thermal_drift_lead" and "to confirm" in body
-    assert Poller.NTFY_PRIORITY[kind] == "default"
-    # A lead is not an alert: no banner, no alert row — an event only.
+async def test_heat_rise_trend_is_context_only(db):
+    # A confirmed trend and a lead both stay on the dashboard: neither raises
+    # an alert, records a drift event or pushes. At 5-8 C of resolution the
+    # trend cannot see the change worth warning about, and its pushes were
+    # false alarms (docs/thermal-model.md).
+    assert await _drift_pushes(db, [36.0, 36.5, 35.8, 36.2, 42.0, 41.5, 42.3]) == []
+    assert thermal.detect_drift(thermal.fit_sessions(db, time.time()))["drifting"] is True
     assert not any(a["alert"] == thermal.DRIFT_ALERT for a in db.active_alerts())
-    kinds = [e["kind"] for e in db.events_range(time.time() - 60, time.time() + 60)]
-    assert "thermal_drift_lead" in kinds and "thermal_drift" not in kinds
+    kinds = [e["kind"] for e in db.events_range(time.time() - 3600 * 48, time.time() + 60)]
+    assert "thermal_drift" not in kinds and "thermal_drift_lead" not in kinds
 
 
-async def test_baseline_anchor_reevaluates_drift_alert(db):
-    # Moving the anchor must re-judge the active alert immediately — not at
-    # the next session end, which can be a full plugged-in day away. Setting
-    # it right after an inspection clears the now-unjustified alert; clearing
-    # it restores the old baseline and the verdict (and alert) that come
-    # with it.
+async def test_heat_rise_lead_is_context_only(db):
+    assert await _drift_pushes(db, [31.0, 38.0, 33.0, 38.0, 32.0, 37.0, 39.5, 38.0, 39.0]) == []
+    assert thermal.detect_drift(thermal.fit_sessions(db, time.time()))["lead"] is True
+    assert not any(a["alert"] == thermal.DRIFT_ALERT for a in db.active_alerts())
+
+
+async def test_startup_clears_a_drift_alert_latched_by_an_older_version(db):
+    # Upgrading must not leave an old drift banner standing until the next
+    # unplug: startup clears it.
     now = time.time()
-    rises = [36.0, 36.5, 35.8, 36.2, 42.0, 41.5, 42.3]
-    for i, rise in enumerate(rises):
-        _seed_thermal_session(db, now - (len(rises) - i) * 7200, ambient_c=25.0, rise_ref_c=rise)
-    bus = EventBus()
+    db.raise_alert(now - 60, thermal.DRIFT_ALERT, "monitor")
     async with aiohttp.ClientSession() as session:
-        poller = Poller(Config(host="127.0.0.1:1"), db, bus, session)
-        await poller.recheck_thermal_drift(now)  # what a session close does
-        drift_active = lambda: any(
-            a["alert"] == thermal.DRIFT_ALERT for a in db.active_alerts())
-        assert drift_active()
-        app = make_app(db, bus, poller)
-        async with TestClient(TestServer(app)) as client:
-            resp = await client.post("/api/thermal/baseline-anchor",
-                                     json={"ts": now - 4 * 7200})
-            assert resp.status == 200
-            assert not drift_active(), "anchor set must clear the stale alert at once"
-            resp = await client.delete("/api/thermal/baseline-anchor")
-            assert resp.status == 200
-            assert drift_active(), "anchor cleared must restore the old verdict at once"
-    kinds = [e["kind"] for e in db.events_range(now - 10, time.time() + 10)]
-    assert kinds.count("thermal_drift") == 2 and "thermal_drift_cleared" in kinds
+        poller = Poller(Config(host="127.0.0.1:1"), db, EventBus(), session)
+        poller._startup_reconcile(now)
+    assert not any(a["alert"] == thermal.DRIFT_ALERT for a in db.active_alerts())
+    assert any(e["kind"] == "thermal_drift_cleared" for e in db.events_range(now - 1, now + 1))
+
+
+async def test_refresh_clears_a_latched_drift_alert_even_if_the_refit_fails(db, monkeypatch):
+    now = time.time()
+    db.raise_alert(now - 60, thermal.DRIFT_ALERT, "monitor")
+
+    def boom(*args, **kwargs):
+        raise RuntimeError("refit failed")
+
+    monkeypatch.setattr(thermal, "fit_sessions", boom)
+    async with aiohttp.ClientSession() as session:
+        poller = Poller(Config(host="127.0.0.1:1"), db, EventBus(), session)
+        await poller.refresh_thermal_fits(now)
+    assert not any(a["alert"] == thermal.DRIFT_ALERT for a in db.active_alerts())
+
+
+# ---- the cool-air heat check ----------------------------------------------
+
+
+def _charging(handle_c, current_a=48.0, contactor=True):
+    return {"contactor_closed": contactor, "vehicle_current_a": current_a, "handle_temp_c": handle_c}
+
+
+def _air(db, t0, t1, temp_c, source="ecowitt"):
+    for ts in range(int(t0), int(t1) + 1, 60):
+        db.insert_ambient(float(ts), temp_c, source=source)
+
+
+class _Sentinel:
+    """A poller on an open session, with pushes captured."""
+
+    def __init__(self, db, client, sid):
+        self.poller = Poller(Config(host="127.0.0.1:1"), db, EventBus(), client)
+        self.poller._session_id = sid
+        self.sent = []
+
+        async def capture(kind, title, body, detail):
+            self.sent.append((kind, body, detail))
+
+        self.poller._notify = capture
+
+    async def feed(self, start, ticks):
+        for offset, raw in ticks:
+            await self.poller._check_cool_air_heat(start + offset, raw)
+        return self.sent
+
+
+async def _run(db, *, air_c, source="ecowitt", ticks, caps=()):
+    start = time.time() - 4 * 3600
+    _air(db, start - 900, start + 4 * 3600, air_c, source)
+    sid = db.start_session(start)
+    for offset, detail in caps:
+        db.add_event(start + offset, "amp_capped", detail)
+    async with aiohttp.ClientSession() as client:
+        return await _Sentinel(db, client, sid).feed(start, ticks)
+
+
+def _hot_run(seconds, handle_c=63.0, step=10, at=600):
+    return [(at + t, _charging(handle_c)) for t in range(0, seconds + 1, step)]
+
+
+async def test_cool_air_ceiling_pushes_once(db):
+    sent = await _run(db, air_c=9.0, ticks=_hot_run(1800))
+    assert len(sent) == 1
+    kind, body, detail = sent[0]
+    assert kind == "cool_air_heat" and Poller.NTFY_PRIORITY[kind] == "high"
+    assert "9.0 °C" in body and "held 63 °C" in body and detail["air_c"] == 9.0
+    assert any(e["kind"] == "cool_air_heat" for e in db.events_range(0, time.time() + 1))
+
+
+async def test_cool_air_ceiling_boundaries_fire(db):
+    # 14.0 C air and a 62.0 C handle are inside the rule, as documented.
+    assert len(await _run(db, air_c=14.0, ticks=_hot_run(300, handle_c=62.0))) == 1
+
+
+async def test_cool_air_ceiling_needs_two_unbroken_minutes(db):
+    assert await _run(db, air_c=9.0, ticks=_hot_run(110)) == []
+
+
+async def test_a_dip_restarts_the_hold(db):
+    ticks = _hot_run(90) + [(700, _charging(61.0))] + _hot_run(90, at=710)
+    assert await _run(db, air_c=9.0, ticks=ticks) == []
+
+
+async def test_a_polling_gap_restarts_the_hold(db):
+    # Two hot samples 15 minutes apart are not 15 minutes held: unseen
+    # samples may have dipped.
+    ticks = _hot_run(60) + _hot_run(60, at=600 + 900)
+    assert await _run(db, air_c=9.0, ticks=ticks) == []
+
+
+async def test_hot_handle_with_no_current_is_not_the_ceiling(db):
+    ticks = [(600 + t, _charging(63.0, contactor=False)) for t in range(0, 400, 10)]
+    assert await _run(db, air_c=9.0, ticks=ticks) == []
+
+
+async def test_warm_air_ceiling_is_not_a_fault(db):
+    # In air above 14 C a healthy connection can reach the ceiling.
+    assert await _run(db, air_c=20.0, ticks=_hot_run(1800)) == []
+
+
+async def test_air_is_read_when_the_ceiling_is_reached_not_at_plug_in(db):
+    # Plugged in on a cool morning, charged in a warm afternoon: not a fault.
+    start = time.time() - 8 * 3600
+    _air(db, start - 900, start + 3600, 12.0)
+    _air(db, start + 3660, start + 8 * 3600, 24.0)
+    sid = db.start_session(start)
+    async with aiohttp.ClientSession() as client:
+        sent = await _Sentinel(db, client, sid).feed(start, _hot_run(600, at=5 * 3600))
+    assert sent == []
+
+
+async def test_check_needs_a_stationary_sensor(db):
+    # A car's thermometer reads high after a drive; without a stationary
+    # sensor there is no trustworthy air, so no verdict.
+    assert await _run(db, air_c=9.0, source="car", ticks=_hot_run(1800)) == []
+
+
+HEAT_CAP = {"from_a": 48.6, "to_a": 40.0, "reason": "forecast trips in 18 min", "basis": "model"}
+
+
+async def test_a_heat_cut_that_abandons_a_probe_pushes(db):
+    # The strongest cool-air sign on an install running probes: the
+    # controller cut below the probe current for heat.
+    abandon = {"from_a": 40.0, "to_a": 32.0,
+               "reason": "forecast trips in 15 min; probe abandoned (thermal cap below the 40A probe current)"}
+    ticks = [(600, _charging(50.0, 32.0)), (660, _charging(50.0, 32.0))]
+    assert len(await _run(db, air_c=8.0, caps=[(300, abandon)], ticks=ticks)) == 1
+
+
+async def test_a_cap_landing_just_after_a_check_is_not_skipped(db):
+    # Caps are stamped on receipt; one landing in the second after a check
+    # ran must still be seen by the next.
+    start = time.time() - 4 * 3600
+    _air(db, start - 900, start + 4 * 3600, 8.0)
+    sid = db.start_session(start)
+    async with aiohttp.ClientSession() as client:
+        s = _Sentinel(db, client, sid)
+        await s.feed(start, [(600, _charging(45.0, 48.0))])
+        db.add_event(start + 600.5, "amp_capped", HEAT_CAP)
+        await s.feed(start, [(600 + 10 * i, _charging(45.0, 40.0)) for i in range(1, 10)])
+    assert len(s.sent) == 1
+
+
+async def test_cool_air_heat_cap_pushes_once(db):
+    ticks = [(600 + 10 * i, _charging(45.0, 40.0)) for i in range(200)]
+    sent = await _run(db, air_c=8.0, caps=[(300, HEAT_CAP)], ticks=ticks)
+    assert len(sent) == 1 and "cut the current for heat (48.6 → 40 A)" in sent[0][1]
+
+
+@pytest.mark.parametrize("detail", [
+    {"from_a": 48.6, "to_a": 40.0, "reason": "calibration probe due (cold cable)", "probe": {"amps": 40.0}},
+    {"from_a": 48.6, "to_a": 40.0, "reason": "calibration probe due: capping to 40A"},  # older probe events
+    {"from_a": 40.0, "to_a": 44.0, "reason": "stepping up: still under normal"},
+    {"from_a": 40.0, "to_a": 48.0, "reason": "probe complete: restoring to the sustainable"},
+    None,
+    {"reason": "no currents"},
+])
+async def test_probe_step_up_and_malformed_caps_are_not_heat_caps(db, detail):
+    ticks = [(600, _charging(40.0, 40.0)), (660, _charging(41.0, 40.0))]
+    assert await _run(db, air_c=8.0, caps=[(300, detail)], ticks=ticks) == []
+
+
+async def test_a_cap_before_the_session_does_not_count(db):
+    ticks = [(600, _charging(40.0, 40.0)), (660, _charging(41.0, 40.0))]
+    assert await _run(db, air_c=8.0, caps=[(-600, HEAT_CAP)], ticks=ticks) == []
+
+
+async def test_a_restart_mid_session_does_not_push_again(db):
+    start = time.time() - 4 * 3600
+    _air(db, start - 900, start + 4 * 3600, 9.0)
+    db.add_event(start + 300, "amp_capped", HEAT_CAP)
+    sid = db.start_session(start)
+    async with aiohttp.ClientSession() as client:
+        first = await _Sentinel(db, client, sid).feed(start, _hot_run(600))
+        again = await _Sentinel(db, client, sid).feed(start, _hot_run(600, at=1800))
+    assert len(first) == 1 and again == []
+
+
+async def test_a_new_session_rearms_the_check(db):
+    start = time.time() - 6 * 3600
+    _air(db, start - 900, start + 6 * 3600, 9.0)
+    first, second = db.start_session(start), None
+    async with aiohttp.ClientSession() as client:
+        s = _Sentinel(db, client, first)
+        await s.feed(start, _hot_run(300))
+        second = db.start_session(start + 3 * 3600)
+        s.poller._session_id = second
+        await s.feed(start, _hot_run(300, at=3 * 3600 + 600))
+    assert [d["session_id"] for _, _, d in s.sent] == [first, second]
+
+
+async def test_alert_40_in_cool_air_carries_the_advice_on_its_own_push(db):
+    now = time.time()
+    _air(db, now - 900, now, 10.0)
+    async with aiohttp.ClientSession() as client:
+        poller = Poller(Config(host="127.0.0.1:1"), db, EventBus(), client)
+        sent = []
+
+        async def capture(kind, title, body, detail):
+            sent.append((kind, body))
+
+        poller._notify = capture
+        await poller._handle_vitals(now, {"vehicle_connected": True, "contactor_closed": True,
+                                          "vehicle_current_a": 24.0, "handle_temp_c": 64.0,
+                                          "current_alerts": [40], "grid_v": 240.0})
+    raised = [body for kind, body in sent if kind == "alert_raised"]
+    assert len(raised) == 1 and "10.0 °C" in raised[0] and "Inspect the handle" in raised[0]
+    assert not any(kind == "cool_air_heat" for kind, _ in sent)
 
 
 async def test_derate_forecast_warns_then_clears(db):
@@ -1625,21 +1791,6 @@ async def test_notify_ntfy_format(db):
         assert "65 °C" in received[0]["text"]
     finally:
         await runner.cleanup()
-
-
-async def test_thermal_drift_alert_clears_when_history_too_thin(db):
-    # An active drift alert must not linger once there is no longer enough
-    # comparable history for a verdict (detect_drift -> None).
-    now = time.time()
-    db.raise_alert(now - 60, thermal.DRIFT_ALERT, "monitor")
-    cfg = Config(host="127.0.0.1:1")
-    bus = EventBus()
-    async with aiohttp.ClientSession() as client:
-        poller = Poller(cfg, db, bus, client)
-        await poller.recheck_thermal_drift(now)
-    assert not any(a["alert"] == thermal.DRIFT_ALERT for a in db.active_alerts())
-    events = db.events_range(now - 1, now + 1)
-    assert any(e["kind"] == "thermal_drift_cleared" for e in events)
 
 
 async def test_thermal_suggest_max_current():

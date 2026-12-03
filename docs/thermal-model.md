@@ -426,9 +426,71 @@ Next:
 ## Degradation watch
 
 The same per-segment fits feed a trend. Rising heat at unchanged current
-means added resistance — a loose lug, a degrading contact — so when the
-fitted rise climbs over time, the poller raises a monitor alert and the
-Alerts page charts the fitted-rise trend.
+means added resistance — a loose lug, a degrading contact — and the Alerts
+page charts the fitted-rise trend with a verdict. **The trend is context:
+it does not raise an alert or push.** What does push is a one-session check,
+below.
+
+### The cool-air check: what does push
+
+The question worth a phone buzz is whether the handle contacts, cable or
+charge port have degraded far enough to matter. The limits that define
+"matter":
+
+- the contact pins: 90 °C at 40 °C ambient under IEC 62196-1, and 100 °C
+  under SAE J3400 (both as summarised in INL's 2025 ChargeX thermal
+  evaluation); 105 °C in Tesla's NACS technical specification;
+- the grip: 60 °C for a grasped plastic surface (UL 2252, the adapter
+  standard; an SAE recommended practice gives the same figure for a coupler
+  at 40 °C ambient);
+- the charger's own handle-sensor cutoff (alert 40 at 65 °C), with a
+  regulation ceiling a little below it.
+
+The handle sensor reads cooler than the pins, so the cutoff is the
+firmware's conservative stand-in for those limits. On the reference
+install a healthy connection at full rate settles about 38 °C over garage
+air, so it reaches the ~62 °C ceiling only in air above about 24 °C. Extra
+heat at the handle moves that onset down one for one, and about +10 °C of
+it makes throttling routine from spring to autumn. That is the failure
+level.
+
+So when the connection runs into the ceiling **while the garage is 14 °C or
+less**, one plug-in session is enough to say something is wrong. The air is
+a stationary sensor's reading at the moment each sign appears; without such
+a sensor there is no verdict. The signs:
+
+- the handle holds 62 °C or more for two minutes of unbroken polling; or
+- the amp controller cuts the current for heat (its calibration probes and
+  step-ups excepted). The controller acts before the derate forecast would
+  warn, and its caps are not pushed, so without this check an overheating
+  connection would be throttled silently.
+
+The monitor pushes once per plug-in session at high priority
+(`cool_air_heat`), and a restart does not push it again. Alert 40 raised in
+air that cool carries the same advice on its own push rather than a second
+one; if the hold fired first, both arrive.
+
+The thresholds are fixed, not scaled by an install's fitted rise: an
+install that runs much hotter when healthy would need them moved. Above
+14 °C a healthy connection can reach the ceiling, so the check is quiet
+from roughly late spring to early autumn, and there the charger's own
+cutoff is the protection. On the reference install the handle held 62 °C
+for two minutes in 46 summer charges, so the hold does fire on real
+regulation; none of the charges from August to December did so, or was
+capped for heat, with the garage at 14 °C or less.
+
+The check does not see a slow drift until it reaches the failure level,
+and nothing in the telemetry sees one sooner. A periodic look at the
+handle, cable and charge port covers what it cannot.
+
+### Why the trend does not alert
+
+Over months on one install the trend resolved only ±5–8 °C, because a
+garage cools through autumn just as time passes, and its delta moved
+by 1.6 °C with how charge current was modelled. That is wider than the
+change worth warning about, and its pushes were false alarms: the owner
+inspected and found nothing. It stays as context. A rise that keeps
+climbing is still worth a look, and the sections below say how to read it.
 
 ### What it estimates, and why not a median split
 
@@ -468,18 +530,18 @@ that correlated with time past 0.8 (`collinear_with_time`).
 
 ### What counts as drift
 
-The alert needs the change to be **material** (≥ 2.5 °C — a confirmed
+A confirmed verdict needs the change to be **material** (≥ 2.5 °C — a confirmed
 0.3 °C increase is real but not worth an inspection), **confirmed** — the
 slope's 95 % confidence interval, at a small-sample Student-t multiplier,
 must clear zero — and **soundly measured** (see the ambient confound
 below). The effective threshold is the larger of the floor and what this
 install's own scatter demands, and the dashboard shows which one is
-binding. A noisy install must show more before the watch alarms; a quiet
+binding. A noisy install must show more before the watch confirms; a quiet
 one, less.
 
 A change past the floor that fails either of the other two tests is a
-**lead**: shown on the dashboard, pushed once at default priority, no alert
-row. More sessions either confirm it or dissolve it.
+**lead**. More sessions either confirm it or dissolve it. Neither verdict
+is pushed.
 
 ### What it compares
 
@@ -511,7 +573,7 @@ row. More sessions either confirm it or dissolve it.
 - **Never only stale sessions.** If none of the newest few free-running
   charges make it into the comparison, the install has moved to a current
   the band excludes and the watch reports nothing rather than a verdict
-  about a way it no longer charges — which also lets a stale alert clear.
+  about a way it no longer charges.
   As charges at the new current accumulate they become the median and the
   band follows them.
 
@@ -519,9 +581,9 @@ row. More sessions either confirm it or dissolve it.
 
 The verdict **carries its own uncertainty**: per-side spread (MAD) and a
 small-sample Student-t ~95 % confidence interval on the delta, with a
-separate `confident` flag. The alert threshold is a tripwire; the UI and
-notifications distinguish "statistically confirmed" from "a lead from a
-four-fit baseline".
+separate `confident` flag. The threshold is a tripwire; the dashboard
+distinguishes "statistically confirmed" from "a lead from a four-fit
+baseline".
 
 ### What it compares against
 
@@ -541,9 +603,9 @@ subtraction. A healthy install reads flat.
 
 An install reading materially non-zero (≥ 0.3 °C/°C, resolved well enough
 to be sure of the sign) has something in the measurement that the model
-does not carry, and the watch says so and **caps its verdict at a lead** —
-it can never raise an alert until the cause is found. Adjusting for a
-confounder is not the same as understanding it.
+does not carry, and the watch says so and **caps its verdict at a lead**
+until the cause is found. Adjusting for a confounder is not the same as
+understanding it.
 
 The **rise-vs-ambient scatter** on the same page shows the shape:
 

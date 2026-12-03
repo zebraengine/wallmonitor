@@ -125,7 +125,7 @@ class Poller:
         # Thermal params for the in-poller derate forecast: fitted lazily,
         # refreshed whenever a session closes (the only time fits change).
         self._params: thermal.ThermalParams | None = None
-        self._drift_lead_active = False  # latch: push a lead once per episode, not per session
+        self._cool: dict | None = None  # cool-air heat sentinel state for the open session
         self._next_forecast_ts = 0.0
         self._derate_active = False
         self._alert_labels: dict | None = None
@@ -165,6 +165,9 @@ class Poller:
         self._session_id = self.db.open_session_id()
         self._verify_resumed = self._session_id is not None
         self.device_serial = self.db.get_setting(SERIAL_SETTING)
+        if self.db.clear_alert(now, thermal.DRIFT_ALERT, "monitor"):
+            # Latched by a version that still alerted on the heat-rise trend.
+            self.db.add_event(now, "thermal_drift_cleared", {"reason": "the trend is context only"})
         for alert in self.db.active_alerts():
             if alert["source"] == "device":
                 self._active_alerts.add(alert["alert"])
@@ -363,7 +366,7 @@ class Poller:
             reason = "vehicle_disconnected" if was_connected else "not_connected_on_startup"
             await asyncio.to_thread(self.db.close_session, sid, ts, reason)
             await self._event(ts, "session_end", {"session_id": sid, "reason": reason})
-            await self.recheck_thermal_drift(ts)
+            await self.refresh_thermal_fits(ts)
 
         # Contactor transitions (actual charging on/off)
         if prev is not None and bool(raw.get("contactor_closed")) != bool(prev.get("contactor_closed")):
@@ -387,12 +390,13 @@ class Poller:
         for alert in alerts_now - self._active_alerts:
             await asyncio.to_thread(self.db.raise_alert, ts, alert, "device")
             await self._event(ts, "alert_raised", {"alert": alert})
-            await self._notify(
-                "alert_raised",
-                "Wall Connector alert",
-                f"{self._alert_label(alert)} — see the Alerts page for details.",
-                {"alert": alert},
-            )
+            body = f"{self._alert_label(alert)} — see the Alerts page for details."
+            if alert == thermal.TRIP_ALERT:
+                air = await self._stationary_air(ts - thermal.MEASURED_AMBIENT_FRESH_S, ts + 1.0)
+                if air is not None and air <= thermal.COOL_AIR_C:
+                    body += (f" The garage is {air:.1f} °C: a healthy connection does not get this hot in air "
+                             "this cool. Inspect the handle, cable and charge-port pins.")
+            await self._notify("alert_raised", "Wall Connector alert", body, {"alert": alert})
         for alert in self._active_alerts - alerts_now:
             await asyncio.to_thread(self.db.clear_alert, ts, alert, "device")
             await self._event(ts, "alert_cleared", {"alert": alert})
@@ -400,6 +404,7 @@ class Poller:
 
         row_id = await asyncio.to_thread(self.db.insert_vitals, ts, raw, self._session_id, power)
         await self._check_derate_forecast(ts, raw)
+        await self._check_cool_air_heat(ts, raw)
         self._prev_vitals = raw
         self.bus.publish(
             {
@@ -500,86 +505,125 @@ class Poller:
         newly adopted idle-offset model (proxy-tier fits reinterpret)."""
         self._params = None
 
-    async def recheck_thermal_drift(self, ts: float) -> None:
-        """Refit history and raise/clear the degradation alert.
+    async def refresh_thermal_fits(self, ts: float) -> None:
+        """Refit history for the in-poller derate forecast, when a session
+        completes (the only time fits change).
 
-        Drift changes in exactly two situations, and both call here: a
-        session completes (new fit lands), or the verified-baseline anchor
-        moves (the web handler re-evaluates immediately so a no-longer-
-        justified alert doesn't stay latched until the next unplug). Also
-        the one place the cached forecast params need refreshing."""
+        The heat-rise trend computed from these fits (thermal.detect_drift)
+        is dashboard context only. It no longer raises an alert or pushes: on
+        a real install it resolved only about 5-8 C, wider than the change
+        worth warning about, and its pushes were false alarms
+        (docs/thermal-model.md). The degradation check that does push is the
+        cool-air check, _check_cool_air_heat."""
+        await self._clear_legacy_drift_alert(ts)
         try:
             fits = await asyncio.to_thread(thermal.fit_sessions, self.db, ts)
             self._params = await asyncio.to_thread(thermal.fit_history, self.db, ts, fits=fits)
-            anchor = await asyncio.to_thread(thermal.baseline_anchor, self.db)
-            drift = thermal.detect_drift(fits, anchor_ts=anchor)
         except Exception:
-            log.exception("thermal drift check failed")
-            return
-        if drift is None:
-            # No verdict — the comparable history got too thin (sessions aged
-            # out of the lookback, or off-current sessions were set aside). An
-            # active alert can no longer be justified either, so let it clear.
-            self._drift_lead_active = False
-            cleared = await asyncio.to_thread(self.db.clear_alert, ts, thermal.DRIFT_ALERT, "monitor")
-            if cleared:
-                await self._event(ts, "thermal_drift_cleared", {"reason": "insufficient_history"})
-            return
-        ci_lo, ci_hi = drift["delta_ci95_c"]
-        body = (
-            f"Fitted rise is trending +{drift['slope_c_per_day'] * 30.0:.1f} °C/month with ambient and "
-            f"charge current held: +{drift['baseline_rise_c']:.1f} → +{drift['recent_rise_c']:.1f} °C across "
-            f"{drift['span_days']:.0f} days (Δ {drift['delta_c']:.1f} °C, 95% CI {ci_lo:.1f}..{ci_hi:.1f}, "
-            f"n={drift['n']} free-running fits"
-        )
-        if drift["drifting"]:
-            # Confirmed: the interval clears zero and the delta is material.
-            self._drift_lead_active = False
-            _, newly = await asyncio.to_thread(self.db.raise_alert, ts, thermal.DRIFT_ALERT, "monitor")
-            if newly:
-                await self._event(ts, "thermal_drift", drift)
-                await self._notify(
-                    "thermal_drift",
-                    "Heat rise climbing vs baseline",
-                    body + ", statistically confirmed) — inspect the handle and charge-port pins, "
-                    "and have the terminal torque checked.",
-                    drift,
-                )
-            return
-        # Not confirmed: whatever alert was latched can no longer be justified.
+            log.exception("thermal refit failed")
+
+    async def _clear_legacy_drift_alert(self, ts: float) -> None:
+        """A drift alert latched by a version that still alerted on the trend
+        would otherwise stand forever; clear it (at startup, and on refit)."""
         cleared = await asyncio.to_thread(self.db.clear_alert, ts, thermal.DRIFT_ALERT, "monitor")
         if cleared:
-            await self._event(ts, "thermal_drift_cleared", drift)
-        if drift["lead"]:
-            # Past the floor but not confirmable: either inside this install's
-            # own scatter, or resting on a measurement the install itself
-            # undermines. A lead for the dashboard and a quiet push, once per
-            # episode — no alert. Say which of the two it is, because they
-            # call for different things: more sessions settle scatter, while a
-            # rise that still tracks garage temperature needs the confounder
-            # found before any number here means much.
-            if "ambient" in drift["compromised_by"]:
-                why = (
-                    f"; but this install's rise still moves {drift['ambient_coef_c_per_c']:+.2f} °C per °C of "
-                    "ambient after the subtraction, so the fits are carrying something other than connector "
-                    "resistance) — find that before reading the trend as hardware"
-                )
-            else:
-                why = (
-                    f"; needs Δ ≥ {drift['threshold_c']:.1f} °C at this install's scatter to confirm) "
-                    "— worth a look at the handle and pins next time you're there; more sessions will settle it"
-                )
-            if not self._drift_lead_active:
-                self._drift_lead_active = True
-                await self._event(ts, "thermal_drift_lead", drift)
-                await self._notify(
-                    "thermal_drift_lead",
-                    "Heat rise may be climbing — a lead, not yet confirmed",
-                    body + why + ".",
-                    drift,
-                )
+            await self._event(ts, "thermal_drift_cleared", {"reason": "the trend is context only"})
+
+    async def _stationary_air(self, t_from: float, t_to: float) -> float | None:
+        """Median garage air from a stationary sensor over a window, or None.
+        The handle-derived proxy is the very thing under suspicion, and a
+        car's thermometer reads high after a drive, so neither counts."""
+        got = await asyncio.to_thread(thermal._measured_ambient, self.db, t_from, t_to)
+        return got[0] if got is not None and got[1] == "measured" else None
+
+    @staticmethod
+    def _heat_cap(detail: object) -> tuple[float, float] | None:
+        """(from_a, to_a) if an amp_capped event is a cut for heat. The
+        controller also logs step-ups and probe starts under that kind;
+        those, and anything malformed, are not heat caps. A cut that abandons
+        a probe, or ends one below the probe current, is a heat cap."""
+        if not isinstance(detail, dict) or detail.get("probe"):
+            return None
+        from_a, to_a = detail.get("from_a"), detail.get("to_a")
+        if not isinstance(from_a, (int, float)) or not isinstance(to_a, (int, float)) or to_a >= from_a:
+            return None
+        if "calibration probe" in str(detail.get("reason") or ""):  # a probe start (older ones lack the key)
+            return None
+        return float(from_a), float(to_a)
+
+    async def _check_cool_air_heat(self, ts: float, raw: dict) -> None:
+        """Push once per plug-in session when the connection runs into the
+        heat ceiling while the garage is cool (thermal.COOL_AIR_C).
+
+        Two signs count, each judged against a stationary sensor's air at
+        the time it happens: the handle held at the regulation ceiling, or a
+        heat cap from the amp controller (not one of its probes). The
+        controller acts before the derate forecast would warn, and its caps
+        are never pushed, so without this a connection overheating in winter
+        would be throttled silently. Alert 40 in cool air gets the same
+        context on its own push (_handle_vitals) rather than a second one."""
+        sid = self._session_id
+        if sid is None:
+            self._cool = None
+            return
+        cool = self._cool
+        if cool is None or cool["session_id"] != sid:
+            start = await asyncio.to_thread(self.db.session_start_ts, sid)
+            start = ts if start is None else start
+            # A restart mid-session must not push again.
+            sent = await asyncio.to_thread(self.db.events_range, start, ts + 1.0, ["cool_air_heat"])
+            cool = self._cool = {
+                "session_id": sid, "done": bool(sent), "hot_since": None, "last_hot": None,
+                "cap_cursor": start, "next_check": 0.0, "air_c": None,
+            }
+        if cool["done"]:
+            return
+        reason = air = None
+        if ts >= cool["next_check"]:
+            cool["next_check"] = ts + 30.0
+            cool["air_c"] = await self._stationary_air(ts - thermal.MEASURED_AMBIENT_FRESH_S, ts + 1.0)
+            caps = await asyncio.to_thread(self.db.events_range, cool["cap_cursor"], ts + 1.0, ["amp_capped"])
+            # Caps are stamped on receipt, so one can land just behind this
+            # query; overlap the next one. Re-reading a cap is harmless: each
+            # is judged against its own air, and the push is once per session.
+            cool["cap_cursor"] = ts - 5.0
+            for event in sorted(caps, key=lambda e: e["ts"]):
+                try:
+                    cap = self._heat_cap(json.loads(event["detail"]) if event.get("detail") else None)
+                except ValueError:
+                    cap = None
+                if cap is None:
+                    continue
+                cap_air = await self._stationary_air(event["ts"] - thermal.MEASURED_AMBIENT_FRESH_S, event["ts"] + 60.0)
+                if cap_air is not None and cap_air <= thermal.COOL_AIR_C:
+                    reason, air = f"the amp controller cut the current for heat ({cap[0]:g} → {cap[1]:g} A)", cap_air
+                    break
+        charging = bool(raw.get("contactor_closed")) and (raw.get("vehicle_current_a") or 0) >= 6
+        handle = raw.get("handle_temp_c")
+        if charging and handle is not None and thermal.CEILING_HANDLE_C <= handle < 255:
+            # A gap in polling breaks the hold: unseen samples may have dipped.
+            if cool["last_hot"] is None or ts - cool["last_hot"] > thermal.CEILING_GAP_S:
+                cool["hot_since"] = ts
+            cool["last_hot"] = ts
+            held = ts - cool["hot_since"]
+            if (reason is None and held >= thermal.CEILING_HOLD_S and cool["air_c"] is not None
+                    and cool["air_c"] <= thermal.COOL_AIR_C):
+                reason, air = f"the handle has held {handle:.0f} °C for {held / 60:.0f} minutes", cool["air_c"]
         else:
-            self._drift_lead_active = False
+            cool["hot_since"] = cool["last_hot"] = None
+        if reason is None:
+            return
+        cool["done"] = True
+        detail = {"session_id": sid, "air_c": air, "reason": reason, "handle_c": handle,
+                  "current_a": raw.get("vehicle_current_a")}
+        await self._event(ts, "cool_air_heat", detail)
+        await self._notify(
+            "cool_air_heat",
+            "Connector running hot in cool weather",
+            f"The garage is {air:.1f} °C, yet {reason}. A healthy connection gets this hot only in much "
+            "warmer air. Inspect the handle, cable and charge-port pins for discoloration, looseness or debris.",
+            detail,
+        )
 
     async def _check_derate_forecast(self, ts: float, raw: dict) -> None:
         """While charging: warn while the user can still act — a capped
@@ -667,15 +711,13 @@ class Poller:
     NTFY_PRIORITY = {
         "derate_warning": "urgent",  # actionable *now* — lower the amps
         "alert_raised": "high",
-        "thermal_drift": "high",  # confidence interval clears zero
-        "thermal_drift_lead": "default",  # tripwire only — a lead, not a conviction
+        "cool_air_heat": "high",  # one session at the heat ceiling in cool air
         "poll_error": "default",
     }
     NTFY_TAGS = {
         "derate_warning": "zap,warning",
         "alert_raised": "rotating_light",
-        "thermal_drift": "wrench",
-        "thermal_drift_lead": "wrench,mag",
+        "cool_air_heat": "thermometer,wrench",
         "poll_error": "electric_plug,x",
     }
 
