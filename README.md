@@ -68,11 +68,11 @@ systemd service on an always-on box, see [Running wallmonitor](https://github.co
 - **Automatic derate prevention** — an optional daemon caps the vehicle's
   charge current through a least-privilege BLE pairing when the forecast
   firms up, and restores it once the risk clears
-- **Degradation watch** — heat rise regressed on time while ambient and
-  charge current are held, over windows the charger was not regulating,
-  with confidence intervals and a verified-baseline anchor, so "getting
-  worse" is a statistical claim about the connector and not about the
-  weather
+- **Degradation watch** — a push when the connection runs into the heat
+  ceiling (held at the regulation ceiling, or capped for heat) while the
+  garage is cool, which a healthy connection does only in warm weather;
+  plus a heat-rise trend on the Alerts page, regressed on time with ambient
+  and current held, shown as context rather than alerted on
 - **Circuit resistance** — the resistance back to the transformer, read
   once per charge from the voltage sag as the current ramps up, with no
   extra hardware; a breaker, lug or feeder termination that has gained

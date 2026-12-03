@@ -930,6 +930,21 @@ DRIFT_RECENCY_N = 3
 DRIFT_WARN_C = 2.5  # materiality floor, not the trigger — see detect_drift
 DRIFT_ALERT = "Handle heat rise increasing (check connector/wiring)"
 
+# Cool-air heat check (the poller's one-session degradation check). On the
+# reference install a healthy connection at full rate settles roughly 38 C
+# over garage air, so it reaches the ~62 C regulation ceiling, or a heat cap,
+# only in air above about 24 C. Doing so in air of 14 C or less takes about
+# +10 C of extra heat at the handle: throttling that far into the cool season
+# is the failure level the degradation goal is written against
+# (docs/thermal-model.md). The thresholds are fixed, not scaled by an
+# install's fitted rise; an install that runs much hotter when healthy would
+# need them moved. One session is enough; there is no trend to estimate.
+COOL_AIR_C = 14.0
+CEILING_HANDLE_C = 62.0
+CEILING_HOLD_S = 120.0
+CEILING_GAP_S = 30.0  # a polling gap longer than this restarts the hold
+TRIP_ALERT = "40"  # the device's over-temperature alert code
+
 # Cross-current pooling: fits whose ambient was bracketed at both ends are
 # trustworthy enough under the I^2 normalization to join the comparison from
 # a wider current band; start-only fits must still match the typical current.

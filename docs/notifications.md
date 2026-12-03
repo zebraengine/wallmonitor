@@ -6,8 +6,8 @@ Events a user can actually act on
 are pushed, not just logged: a **predicted derate** while there is still
 time to intercede (with the computed highest charge current that avoids
 the trip — capping the vehicle beats the charger's blunt 50% foldback),
-device alerts as they raise, the degradation watch's inspect-wiring
-warning, and charger-unreachable. Two delivery paths, both consistent
+device alerts as they raise, a connector running hot in cool weather
+(the degradation check), and charger-unreachable. Two delivery paths, both consistent
 with the nothing-phones-home rule: **browser notifications** from any
 open dashboard tab (fed by the existing SSE stream — no push service,
 no external traffic; enable via the bell in the header — browsers only
@@ -21,7 +21,8 @@ self-hosted ntfy, Node-RED — for warnings while no dashboard is open.
 ## Phone alerts via self-hosted ntfy
 
 The actionable warnings (predicted derate with a suggested current cap,
-device alerts, drift, charger unreachable) can reach a phone through a
+device alerts, a connector running hot in cool weather, charger
+unreachable) can reach a phone through a
 [ntfy](https://ntfy.sh) server you run yourself — message content never
 leaves your LAN. `deploy/ntfy/docker-compose.yml` runs it next to the
 monitor:
@@ -38,11 +39,11 @@ sudo ./install-service.sh --host <wall-connector-ip> [your other flags] \
 On the phone, install the ntfy app, point it at `http://<box-lan-ip>:8481`
 as the default server, and subscribe to the `wallmonitor` topic. Warnings
 arrive prioritized (a predicted derate is *urgent* — it's the one you can
-act on in the moment by lowering the vehicle's charge current). The
-degradation watch sends at *high* priority only when its confidence
-interval clears zero; a verdict that merely crosses the tripwire is sent as
-a lead at *default* priority — the same alert on the dashboard, without the
-phone buzz.
+act on in the moment by lowering the vehicle's charge current). A
+connector running hot in cool weather is sent at *high* priority, once per
+plug-in session: see [the cool-air check](thermal-model.md#the-cool-air-check-what-does-push).
+Alert 40 raised in cool air carries the same advice on its own push.
+The heat-rise trend is not pushed at all; it is context on the Alerts page.
 
 iOS caveat, stated plainly: Apple only delivers instant background pushes
 through its own push service, so a purely self-hosted server means the iOS

@@ -816,6 +816,10 @@ class Database:
             (t_from, t_to),
         )
 
+    def session_start_ts(self, session_id: int) -> float | None:
+        rows = self._rows("SELECT start_ts FROM sessions WHERE id = ?", (session_id,))
+        return rows[0]["start_ts"] if rows else None
+
     def sessions_range(self, t_from: float, t_to: float) -> list[dict]:
         """Sessions overlapping [t_from, t_to], newest first. A still-open
         session (end_ts NULL) is treated as extending to t_to, so a live

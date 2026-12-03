@@ -117,6 +117,7 @@ const EVENT_META = {
   monitor_gap: ["Monitoring gap — service was off", "warning"],
   thermal_drift: ["Handle heat rise increasing vs baseline", "serious"],
   thermal_drift_cleared: ["Handle heat rise back to baseline", "good"],
+  cool_air_heat: ["Connector hot in cool weather — inspect it", "serious"],
   derate_warning: ["Derate predicted — lower charge current", "serious"],
   derate_warning_cleared: ["Derate no longer predicted", "good"],
   amp_capped: ["Charge current capped (auto)", "warning"],
@@ -1114,36 +1115,9 @@ async function viewLive(root) {
     } else {
       lines.push("No recent samples to forecast from.");
     }
-    // Degradation watch: same fits, watched over time. Rising heat at the
-    // same current means added resistance somewhere in the current path.
+    // The heat-rise trend is context only (it no longer alerts); its verdict
+    // is shown with the rise chart on the Alerts page.
     const drift = data.drift;
-    let driftLine = null;
-    // The trend is a modelled slope with ambient and charge current held,
-    // not a difference of medians — so the number quoted is what the rise
-    // did over the window at fixed conditions, and the covariate that would
-    // otherwise have explained it is named when it is doing real work.
-    const ambientConfounded = drift && (drift.compromised_by || []).includes("ambient");
-    if (drift && drift.lead) {
-      driftLine = el("div", { class: "note" },
-        chipFor("warning", "heat rise: lead"),
-        ` Fitted rise trends +${fmtNum(drift.slope_c_per_day * 30, 1)} °C/month at fixed ambient and current ` +
-        `(+${fmtNum(drift.baseline_rise_c, 1)} → +${fmtNum(drift.recent_rise_c, 1)} °C over ${fmtNum(drift.span_days, 0)} days, ` +
-        `Δ ${fmtNum(drift.delta_c, 1)} °C) — past the ${fmtNum(drift.floor_c, 1)} °C floor but ` +
-        (ambientConfounded
-          ? `this install's rise still moves ${fmtNum(drift.ambient_coef_c_per_c, 2)} °C per °C of ambient after the ` +
-            "subtraction, so the fits are measuring something besides connector resistance. Not an alert; find that first."
-          : `within this install's session-to-session scatter, which needs Δ ≥ ${fmtNum(drift.threshold_c, 1)} °C to ` +
-            "confirm. Not an alert; worth a look at the handle and pins."));
-    } else if (drift && drift.drifting) {
-      driftLine = el("div", { class: "note" },
-        chipFor("serious", "heat rise increasing"),
-        ` Fitted rise trends +${fmtNum(drift.slope_c_per_day * 30, 1)} °C/month at fixed ambient and current ` +
-        `(+${fmtNum(drift.baseline_rise_c, 1)} → +${fmtNum(drift.recent_rise_c, 1)} °C over ${fmtNum(drift.span_days, 0)} days, ` +
-        `Δ ${fmtNum(drift.delta_c, 1)} °C). More heat at the same current and ambient means added resistance — ` +
-        "inspect the handle and charge-port pins, and have the terminal torque checked." +
-        (drift.off_current_n ? ` (${drift.off_current_n} session${drift.off_current_n === 1 ? "" : "s"} away from the usual ` +
-        `~${fmtNum(drift.typical_current_a, 0)} A excluded from the comparison.)` : ""));
-    }
     // The defaults come from one verified install. Once this install has
     // fits of its own, say plainly when they landed far from those priors:
     // the forecast before the first fit was governed by numbers that did
@@ -1186,7 +1160,6 @@ async function viewLive(root) {
     thermalCard.append(el("div", { class: "chart-card" },
       el("div", { class: "chart-title" }, "Thermal derate forecast", chip ? " " : null, chip),
       ...lines.map((text) => el("div", { class: "note" }, text)),
-      driftLine,
       el("div", { class: "chart-sub" }, modelNote)));
   }
 
@@ -1802,10 +1775,11 @@ async function viewAlerts(root, rangeKey = "7d") {
       const pooled = drift.cross_current_n
         ? ` (${drift.cross_current_n} ambient-bracketed fit${drift.cross_current_n > 1 ? "s" : ""} pooled from other charge currents)`
         : "";
-      // The alert threshold is the larger of the materiality floor and
-      // what this install's own scatter needs to clear zero — so the same
-      // delta is an alert on a quiet install and a lead on a noisy one.
-      const thresholdNote = `alert threshold Δ ≥ ${fmtNum(drift.threshold_c, 1)} °C` +
+      // The threshold is the larger of the materiality floor and what this
+      // install's own scatter needs to clear zero. The trend is context
+      // only: it never alerts or pushes, because it cannot resolve the
+      // change worth warning about (docs/thermal-model.md).
+      const thresholdNote = `confirmation threshold Δ ≥ ${fmtNum(drift.threshold_c, 1)} °C` +
         (drift.threshold_c > drift.floor_c + 0.05
           ? ` (the ${fmtNum(drift.floor_c, 1)} °C floor, raised to what this install's scatter needs to confirm)`
           : ` (the ${fmtNum(drift.floor_c, 1)} °C floor)`);
@@ -1813,10 +1787,10 @@ async function viewAlerts(root, rangeKey = "7d") {
         `${fmtNum(drift.span_days, 0)} days (${fmtNum(drift.slope_c_per_day * 30, 2)} °C/month)`;
       rise.card.append(el("div", { class: "note" },
         (drift.drifting
-          ? `Confirmed: ${summary} (Δ ${fmtNum(drift.delta_c, 1)} °C; ${thresholdNote}) — a monitor alert is active`
+          ? `Trend up: ${summary} (Δ ${fmtNum(drift.delta_c, 1)} °C; ${thresholdNote}) — context only, not an alert`
           : drift.lead
-            ? `Lead: ${summary} (Δ ${fmtNum(drift.delta_c, 1)} °C, past the floor but not yet confirmed; ${thresholdNote}) — ` +
-              "no alert; more sessions will settle it"
+            ? `Lead: ${summary} (Δ ${fmtNum(drift.delta_c, 1)} °C, past the floor but not confirmed; ${thresholdNote}) — ` +
+              "context only, not an alert"
             : `Stable: ${summary} (${thresholdNote})`) + sureness + pooled + "."));
       // What the trend was actually held against, and what it could not be
       // held against. A slope is only as meaningful as its controls, so the
@@ -2113,7 +2087,7 @@ async function viewAlerts(root, rangeKey = "7d") {
     { key: "evse", label: "EVSE state",
       kinds: ["evse_state_change", "evse_not_ready_change"] },
     { key: "alerts", label: "Alerts & thermal",
-      kinds: ["alert_raised", "alert_cleared", "thermal_drift", "thermal_drift_cleared",
+      kinds: ["alert_raised", "alert_cleared", "thermal_drift", "thermal_drift_cleared", "cool_air_heat",
               "derate_warning", "derate_warning_cleared", "charger_reboot",
               "amp_capped", "amp_restored", "amp_adjust_failed"] },
     { key: "conn", label: "Connectivity",
@@ -2309,9 +2283,9 @@ const NOTIFY_BUILDERS = {
     const disp = alertDisplay(String((d || {}).alert), "device");
     return ["Wall Connector alert", disp.sub ? `${disp.label} — ${disp.sub}` : disp.label];
   },
-  thermal_drift: (d) => ["Heat rise climbing vs baseline",
-    `Recent sessions run +${fmtNum((d || {}).recent_rise_c, 1)} °C vs a +${fmtNum((d || {}).baseline_rise_c, 1)} °C baseline ` +
-    "at the same current — inspect the handle and charge-port pins, and have the terminal torque checked."],
+  cool_air_heat: (d) => ["Connector running hot in cool weather",
+    `The garage is ${fmtNum((d || {}).air_c, 1)} °C, yet ${(d || {}).reason || "the connection hit the heat ceiling"}. ` +
+    "A healthy connection gets this hot only in much warmer air — inspect the handle, cable and charge-port pins."],
   poll_error: () => ["Charger unreachable",
     "Repeated polls failed — check the breaker, Wi-Fi, or the charger itself."],
 };
