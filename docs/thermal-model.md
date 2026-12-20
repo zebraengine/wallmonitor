@@ -414,9 +414,16 @@ Next:
    Per run: the excess of the last minutes over the window plateau, with
    air drift and the handle's start offset under 1 °C. Abandoned probes are
    analysed truncated rather than dropped.
+   `contrib/analyse_long_probes.py` applies this and the first two criteria
+   below.
 2. Build a second, slower time constant only if all three hold:
    - the 40 A excess is at least 2 °C, with an interval that excludes zero;
-   - the 40 A / 48 A ratio is consistent with the current law;
+   - the 40 A / 48 A ratio is consistent with the current law. It is read
+     on the handle's warming rate over the hold's last 15 minutes, net of
+     air, not on the excess: on a synthetic history whose slow mode follows
+     I² exactly, the excess ratio reads 0.57–0.64 against the law's 0.68
+     (the free-tau window fit absorbs a different share of the slow mode at
+     each current), the late warming rate 0.64–0.66;
    - the two-mode model, scored walk-forward, brings runs of an hour or
      more from −5.4 °C to within ±1.5 °C, doesn't hurt runs under 45
      minutes, and beats a run-length offset.
