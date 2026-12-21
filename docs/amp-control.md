@@ -240,8 +240,9 @@ their own group (`40A cold 60+ min`), apart from the 40-minute probes.
 fixed before it began: the slow mode's size and whether it follows the
 current law ([the thermal model](thermal-model.md), "Next"), and whether
 the probes repeat well enough, in matched air, to watch for degradation.
-It withholds the repeatability figure until there are 12 air-matched
-probes, the count the look was planned at:
+It takes the repeatability look once, on the first probes that give 12
+air-matched ones (then 16 if the first look is marginal), and withholds
+the figure and each probe's R75 until a look decides, unless `--peek`:
 
 ```bash
 uv run python contrib/analyse_long_probes.py --db /path/to/a/copy/of/wallmonitor.db --verbose

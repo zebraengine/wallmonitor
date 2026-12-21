@@ -418,17 +418,34 @@ Next:
    below.
 2. Build a second, slower time constant only if all three hold:
    - the 40 A excess is at least 2 °C, with an interval that excludes zero;
-   - the 40 A / 48 A ratio is consistent with the current law. It is read
-     on the handle's warming rate over the hold's last 15 minutes, net of
-     air, not on the excess: on a synthetic history whose slow mode follows
-     I² exactly, the excess ratio reads 0.57–0.64 against the law's 0.68
-     (the free-tau window fit absorbs a different share of the slow mode at
-     each current), the late warming rate 0.64–0.66;
+   - the 40 A / 48 A ratio is consistent with the current law;
    - the two-mode model, scored walk-forward, brings runs of an hour or
      more from −5.4 °C to within ±1.5 °C, doesn't hurt runs under 45
      minutes, and beats a run-length offset.
 
    Otherwise, ship the offset or a margin.
+
+   *Amended 2026-12-20, before any probe was analysed.* How the second
+   criterion is read, and when either verdict counts:
+   - The ratio is taken on the slow mode's warming rate, not the excess:
+     the handle's rate net of air over minutes 60–75 from the start of
+     charging, less what the single-mode model (the install's τ and rise,
+     from each run's own start) leaves of the fast mode. On synthetic
+     histories built on I², the excess ratio read low (0.57–0.64 against
+     0.68), because the free-τ window fit absorbs a different share of the
+     slow mode at each current.
+   - "Consistent with the current law" means the ratio's 95 % interval
+     overlaps the band between the install's fitted exponent (± 2 SE) and
+     the I² prior, **and** lies below 1.0: a slow warming that ignores the
+     current must not pass. An interval that misses the band fails.
+     Anything else, or a fast-mode remainder over a quarter of either
+     group's rate, is inconclusive: wait for more probes.
+   - Both verdicts are provisional below 8 qualifying probes. The excess
+     interval is a t-interval.
+   - A FAIL on the excess means the model's window does not fall short by
+     2 °C, not that the handle stops warming: the free-τ fit absorbs part
+     of any slow mode. The tool prints the rise's growth past the window
+     beside it.
 
 ## Degradation watch
 
