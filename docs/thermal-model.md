@@ -425,7 +425,7 @@ Next:
 
    Otherwise, ship the offset or a margin.
 
-   *Amended 2026-12-20, before any probe was analysed.* How the second
+   *Amended 2026-12-21, before any probe was analysed.* How the second
    criterion is read, and when either verdict counts:
    - The ratio is taken on the slow mode's warming rate, not the excess:
      the handle's rate net of air over minutes 60–75 from the start of
@@ -438,10 +438,17 @@ Next:
      overlaps the band between the install's fitted exponent (± 2 SE) and
      the I² prior, **and** lies below 1.0: a slow warming that ignores the
      current must not pass. An interval that misses the band fails.
-     Anything else, or a fast-mode remainder over a quarter of either
-     group's rate, is inconclusive: wait for more probes.
-   - Both verdicts are provisional below 8 qualifying probes. The excess
-     interval is a t-interval.
+     Anything else is inconclusive: wait for more probes. A fast-mode
+     remainder over a quarter of either group's rate is inconclusive too,
+     but that is the install's τ, not the sample: more probes won't move
+     it. Once the verdicts are no longer provisional it counts as the law
+     not shown, so ship the offset or a margin.
+   - Both verdicts are provisional below 8 qualifying probes or 5
+     full-rate runs with a late rate. The excess interval is a t-interval.
+   - A PASS separates a law like heating from one that ignores the
+     current. 40 A against 48 A cannot rule out a weaker law, such as a
+     linear one. The fitted exponent the band rests on comes partly from
+     the probes' own windows.
    - A FAIL on the excess means the model's window does not fall short by
      2 °C, not that the handle stops warming: the free-τ fit absorbs part
      of any slow mode. The tool prints the rise's growth past the window

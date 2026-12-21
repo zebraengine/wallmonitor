@@ -176,7 +176,7 @@ def test_a_slow_mode_that_ignores_the_current_never_passes_the_law(db, tmp_path,
 
 def test_no_slow_mode_reads_no_excess_and_says_ship_the_offset(db, tmp_path, capsys):
     now = time.time()
-    _history(db, now, n=4)
+    _history(db, now, n=6)
     for i in range(8):
         _probe(db, now - (30 - 3 * i) * DAY, 10.0)
     data, text = _run(tmp_path, capsys)
@@ -199,7 +199,7 @@ def test_the_verdicts_are_provisional_below_eight_probes(db, tmp_path, capsys):
     data, text = _run(tmp_path, capsys)
     assert data["slow_mode"]["provisional"] is True
     assert data["slow_mode"]["excess_pass"] is False
-    assert "provisional: wait for 8 qualifying probes (have 5)" in text
+    assert "provisional: wait for 8 qualifying probes and 5 full-rate runs with a late rate (have 5 and 4)" in text
     assert "no second time constant" not in text
 
 
@@ -231,6 +231,24 @@ def test_a_charge_that_starts_an_hour_after_plug_in_still_qualifies(db, tmp_path
     assert probe["start_offset_c"] == pytest.approx(0.0, abs=0.2)
     assert probe["head_min"] == pytest.approx(2.0, abs=0.4)
     assert probe["qualifies"] is True
+
+
+def test_a_brief_draw_at_plug_in_does_not_move_the_charge_start(db, tmp_path, capsys):
+    # The car draws for 40 s at plug-in, then waits an hour for its schedule.
+    now = time.time()
+    _history(db, now, n=3)
+    start = now - 4 * DAY
+    _probe(db, start, 10.0, plug_lead_s=3600.0)
+    sid = db.sessions_range(start - 3700, start)[0]["id"]
+    for k in range(3):
+        db.insert_vitals(start - 3590 + 10 + 20 * k, {
+            "vehicle_connected": 1, "contactor_closed": 1, "vehicle_current_a": 48.6,
+            "handle_temp_c": round(thermal.idle_handle_c(10.0), 2), "pcba_temp_c": 40.0, "mcu_temp_c": 46.0,
+        }, sid, 11000.0)
+    data, _ = _run(tmp_path, capsys)
+    (probe,) = data["probes"]
+    assert probe["head_min"] == pytest.approx(2.0, abs=0.4)
+    assert probe["late_slope_k10"] is not None and probe["qualifies"] is True
 
 
 def test_the_cars_own_air_sensor_is_ignored(db, tmp_path, capsys):
@@ -325,6 +343,8 @@ def test_scatter_and_r75_are_withheld_before_the_look_unless_peeking(db, tmp_pat
     assert "first_look" not in data["scatter"] and "peek" not in data["scatter"]
     assert "waiting: 4 of 12" in text
     assert all(p["r75_c"] == "withheld" and p["r30_c"] == "withheld" for p in data["probes"])
+    # Nor can R75 be rebuilt from what is shown: last_c less air_last_c is R75.
+    assert all(p["last_c"] == "withheld" and p["window_c"] == "withheld" for p in data["probes"])
     assert "R75 median" not in text
     data, _ = _run(tmp_path, capsys, "--peek")
     assert "not the planned look" in data["scatter"]["peek"]["note"]
@@ -384,6 +404,32 @@ def test_air_matching_leaves_out_probes_in_other_weather():
 
 
 # --- the statistics ----------------------------------------------------------
+
+
+def _sloped(group, current_a, slow_k10, ts):
+    return alp.Measured(1, ts, current_a, group, 75.0, 75.0, "complete", qualifies=True,
+                        late_slope_k10=slow_k10 + 0.01, fast_slope_k10=0.01)
+
+
+def test_a_loose_fitted_exponent_does_not_stretch_the_band_to_one():
+    # An exponent of 1.2 ± 0.6 would reach n = 0, a ratio of 1.0, and pass a
+    # current-independent warming; the band stops at the exponent range's floor.
+    params = thermal.ThermalParams(current_exp=1.2, current_exp_se=0.6)
+    probes = [_sloped("probe", 40.0, 0.96 + 0.01 * (i % 3), i) for i in range(6)]
+    full = [_sloped("full_rate", 48.0, 1.0 + 0.01 * (i % 3), 100 + i) for i in range(6)]
+    law = alp.current_law(probes, full, params, random.Random(1))
+    assert law["band"][1] == pytest.approx((40 / 48) ** thermal.CURRENT_EXP_RANGE[0])
+    assert law["verdict"] == "FAIL"
+
+
+def test_a_structural_inconclusive_ships_the_offset_once_not_provisional():
+    # A fast-mode remainder too large to correct is the install's, not the
+    # sample's: more probes won't move it, so it counts as the law not shown.
+    slow = {"provisional": False, "excess_pass": True, "law": {"verdict": "INCONCLUSIVE", "structural": True}}
+    assert alp.slow_mode_next_step_ok(slow) is False
+    assert alp.slow_next_step(slow) == alp.STRUCTURAL_NEXT
+    assert "ship the offset" in alp.STRUCTURAL_NEXT and "wait" not in alp.STRUCTURAL_NEXT
+    assert alp.slow_mode_next_step_ok({**slow, "provisional": True}) is None
 
 
 def test_the_t_interval_at_three_probes_is_wider_than_min_to_max():

@@ -36,7 +36,7 @@ at the end of the window, next to what a single time constant gives for
 the same (the fast mode has not finished at the window's end).
 
 **The current law is tested on the late warming rate, not the excess**
-(amended 2026-12-20, before any probe was analysed). The excess ratio is
+(amended 2026-12-21, before any probe was analysed). The excess ratio is
 biased low under the law, because the window fit absorbs a different share
 of the slow mode at each current. Instead: the handle's warming rate, net
 of the air's, over minutes 60–75 counted from the start of charging, for
@@ -58,7 +58,10 @@ slow mode's rate, and the ratio of the two groups' means should be
 - INCONCLUSIVE: anything else; also when the full-rate rate is not clearly
   above zero, or when the fast-mode remainder is more than
   FAST_SHARE_MAX of either group's observed rate (the correction then leans
-  too hard on the install's tau).
+  too hard on the install's tau). That last case is a property of the
+  install, not of the sample, so more probes will not settle it: once the
+  verdicts are no longer provisional it counts as "the law not shown", and
+  the next step is the offset.
 
 40 A against 48 A is an 18 % change in current, so the implied exponent's
 interval is wide. The test separates "scales with current like heating"
@@ -78,10 +81,14 @@ to 3.0 K, and fails above. The look rule:
 - at 16: 1.5 K or under passes, anything else stops.
 
 Each look is taken on a fixed set: the first probes, in time order, that
-give 12 (then 16) air-matched ones. Running the tool again later gives the
-same answer. Until a decision is reached, the scatter and every probe's
+give 12 (then 16) air-matched ones, so a later run does not retake it.
+Which probes qualify depends on the install's fit and idle calibration,
+which move with history, so the JSON records each look's probes by start
+time: a later run that disagrees with a recorded look should be read
+against that list. Until a decision is reached, the scatter and every probe's
 R75 and R30 are withheld, in the text, ``--verbose`` and ``--json`` alike,
-unless ``--peek`` is given.
+unless ``--peek`` is given (with the two figures R75 could be rebuilt
+from: a probe's last_c and window_c).
 
 **Qualifying runs.** Both questions use only runs whose garage air moved
 under 1 °C between the window and the last ten minutes, whose current held
@@ -144,7 +151,6 @@ COMPLETE_SLACK_S = 90.0  # a run this short of the hold is complete on its own e
 COMPLETE_EVENT_SLACK_S = 300.0  # ... or this short, when the controller logged the probe complete
 END_MATCH_S = 180.0  # an amp event or session end this close to a run's end is what ended it
 GAP_S = 300.0  # no samples for this long after a run, inside the session, is a data gap
-CHARGE_SEARCH_S = 12 * 3600.0  # how far into a session to look for charging to start
 MAX_AIR_DRIFT_C = 1.0
 MAX_START_OFFSET_C = 1.0
 AIR_MATCH_C = 4.0
@@ -154,6 +160,7 @@ FAST_SHARE_MAX = 0.25  # above this share of the observed rate, the fast-mode co
 CURRENT_INDEPENDENT = 1.0  # the ratio for a slow warming that ignores the current
 JOULE_EXP = 2.0  # the current law's prior: resistive heat
 PROVISIONAL_N = 8
+PROVISIONAL_FULL_N = 5  # full-rate runs with a late rate: below this the ratio's bootstrap is too coarse
 LOOK_FIRST, LOOK_FINAL = 12, 16
 SCATTER_PASS_K, SCATTER_STOP_K = 1.5, 2.0
 CHECK8_MARGINAL_K = 3.0  # degradation design, check 8: marginal up to this, fail above
@@ -166,7 +173,9 @@ HOLD_RE = re.compile(r"for (\d+(?:\.\d+)?)\s*min")
 T95 = (12.706, 4.303, 3.182, 2.776, 2.571, 2.447, 2.365, 2.306, 2.262, 2.228, 2.201, 2.179, 2.160, 2.145,
        2.131, 2.120, 2.110, 2.101, 2.093, 2.086, 2.080, 2.074, 2.069, 2.064, 2.060, 2.056, 2.052, 2.048,
        2.045, 2.042)
-WITHHELD = ("r75_c", "r30_c")
+# R75 and R30, and the two figures R75 could be rebuilt from (last_c less
+# air_last_c is R75 for a complete probe; window_c plus excess_c is last_c).
+WITHHELD = ("r75_c", "r30_c", "last_c", "window_c")
 
 
 @dataclass
@@ -271,16 +280,24 @@ def _mean_between(samples: list[tuple[float, float]], t0: float, t1: float) -> f
     return mean(values) if values else None
 
 
-def charge_start(db: Database, sess: dict) -> tuple[float, float] | None:
-    """(ts, handle) at the session's first charging sample. Sessions open at
-    plug-in, so a scheduled or delayed charge starts later; and a probe's
-    own run starts after a couple of minutes at full rate, already warmer."""
-    end = min(sess["end_ts"], sess["start_ts"] + CHARGE_SEARCH_S)
-    for row in db.vitals_range(sess["start_ts"] - 1, end, 500_000):
-        if row.get("contactor_closed") and (row.get("vehicle_current_a") or 0) >= 6.0 \
-                and row.get("handle_temp_c") is not None:
-            return row["ts"], row["handle_temp_c"]
-    return None
+def _charging(row: dict) -> bool:
+    return bool(row.get("contactor_closed")) and (row.get("vehicle_current_a") or 0) >= 6.0 \
+        and row.get("handle_temp_c") is not None
+
+
+def charge_start(db: Database, sess: dict, run: bt.Run) -> tuple[float, float] | None:
+    """(ts, handle) where the unbroken stretch of charging that holds this
+    run began. Not the session's start, which is plug-in (a scheduled charge
+    starts later), nor its first charging sample (a car may draw briefly at
+    plug-in and then wait); and not the run's own start, since a probe's run
+    follows a couple of minutes at full rate, already warmer."""
+    rows = [row for row in db.vitals_range(sess["start_ts"] - 1, run.start_ts, 500_000)]
+    first = None
+    for row in reversed(rows):
+        if not _charging(row) or (first is not None and first["ts"] - row["ts"] > thermal.SEGMENT_SPLIT_GAP_S):
+            break
+        first = row
+    return (first["ts"], first["handle_temp_c"]) if first is not None else None
 
 
 def probe_completed_event(db: Database, run: bt.Run) -> bool:
@@ -311,10 +328,7 @@ def end_reason(db: Database, sess: dict, run: bt.Run) -> str:
 def held_flat(db: Database, run: bt.Run, until_ts: float) -> bool:
     """The charger left the current alone up to until_ts (thermal's own
     test, on the run cut at the hold rather than end to end)."""
-    rows = [
-        row for row in db.vitals_range(run.start_ts, until_ts, 500_000)
-        if row.get("contactor_closed") and (row.get("vehicle_current_a") or 0) >= 6.0
-    ]
+    rows = [row for row in db.vitals_range(run.start_ts, until_ts, 500_000) if _charging(row)]
     if len(rows) < 8:
         return True
     return thermal._free_plateau(rows, thermal._current_sag_a(rows))
@@ -439,9 +453,9 @@ def collect(db: Database, since_ts: float, now: float, params: thermal.ThermalPa
         runs = bt.build_runs(db, sess, params, 3.0, idle_model, truth_tau_min=params.tau_min)
         if not runs:
             continue
-        started = charge_start(db, sess)
         starts = probe_starts(db, sess)
         for run in runs:
+            started = charge_start(db, sess, run)
             start = next(
                 (p for p in starts
                  if -30.0 <= run.start_ts - p.ts <= 180.0 and abs(run.current_a - p.amps) <= 2.0),
@@ -547,7 +561,8 @@ def current_law(probes: list[Measured], full_rate: list[Measured], params: therm
     # The law spans the install's fitted exponent (± 2 SE) and the Joule
     # prior it was fitted away from: heat that scales as I^2 is the physical
     # case, and the fitted exponent is itself pulled low by any slow mode.
-    exp_lo, exp_hi = min(max(n - 2.0 * se, 0.0), JOULE_EXP), max(n + 2.0 * se, JOULE_EXP)
+    exp_lo = min(max(n - 2.0 * se, thermal.CURRENT_EXP_RANGE[0]), JOULE_EXP)
+    exp_hi = max(n + 2.0 * se, JOULE_EXP)
     # base < 1, so a larger exponent predicts a smaller ratio.
     band = (base ** exp_hi, base ** exp_lo)
     observed = (mean(p.late_slope_k10 for p in sloped), mean(f.late_slope_k10 for f in sloped_full))
@@ -566,13 +581,17 @@ def current_law(probes: list[Measured], full_rate: list[Measured], params: therm
     if ci is None:
         out["verdict"], out["why"] = "INCONCLUSIVE", "full-rate slow warming not clearly above zero"
     elif max(shares) > FAST_SHARE_MAX:
-        out["verdict"], out["why"] = "INCONCLUSIVE", (
-            f"the fast-mode remainder is {max(shares):.0%} of the observed rate; "
-            f"the correction leans on the install's tau")
+        # A property of the install (its tau, the slow mode's size), not of
+        # the sample: more probes will not move it.
+        out["verdict"], out["structural"] = "INCONCLUSIVE", True
+        out["why"] = (f"the fast-mode remainder is {max(shares):.0%} of the observed rate; "
+                      f"the correction leans on the install's tau, and more probes will not change that")
     elif ci[1] < band[0] or ci[0] > band[1]:
         out["verdict"], out["why"] = "FAIL", "the interval misses the law's band"
     elif ci[1] < CURRENT_INDEPENDENT:
-        out["verdict"], out["why"] = "PASS", "inside the band and below a current-independent warming"
+        out["verdict"], out["why"] = "PASS", (
+            "inside the band and below a current-independent warming (40 A against 48 A cannot "
+            "rule out a weaker law, e.g. linear)")
     else:
         out["verdict"], out["why"] = "INCONCLUSIVE", (
             f"the interval reaches {CURRENT_INDEPENDENT:g}: a warming that ignores the current fits too")
@@ -584,8 +603,10 @@ def slow_mode_verdict(probes: list[Measured], full_rate: list[Measured], params:
     usable = [p for p in probes if p.qualifies and p.excess_c is not None]
     complete = [p for p in usable if p.complete]
     comparison = [f for f in full_rate if f.qualifies and f.excess_c is not None]
+    n_full_sloped = sum(1 for f in comparison if f.slow_slope_k10 is not None)
     out: dict = {"n_probes": len(usable), "n_complete": len(complete), "n_full_rate": len(comparison),
-                 "provisional": len(usable) < PROVISIONAL_N}
+                 "n_full_rate_sloped": n_full_sloped,
+                 "provisional": len(usable) < PROVISIONAL_N or n_full_sloped < PROVISIONAL_FULL_N}
     if len(usable) >= 3:
         values = [p.excess_c for p in usable]
         lo, hi = t_interval(values)
@@ -605,24 +626,33 @@ def slow_mode_verdict(probes: list[Measured], full_rate: list[Measured], params:
 
 
 def slow_mode_next_step_ok(slow: dict) -> bool | None:
-    """True when criteria 1 and 2 both pass, False when either has failed,
-    None while waiting: below PROVISIONAL_N probes, or while the law's test
-    is inconclusive or has too few runs."""
+    """True when criteria 1 and 2 both pass, False when either has failed
+    or the law's test is inconclusive for a reason more probes cannot fix,
+    None while waiting: provisional, or the law's test is inconclusive or
+    has too few runs."""
     if slow.get("provisional", True) or "excess_pass" not in slow:
         return None
     verdict = slow.get("law", {}).get("verdict")
-    if slow["excess_pass"] is False or verdict == "FAIL":
+    if slow["excess_pass"] is False or verdict == "FAIL" or slow["law"].get("structural"):
         return False
     if verdict == "PASS":
         return True
     return None
 
 
+STRUCTURAL_NEXT = ("current law not shown, and more probes will not show it here: "
+                   "no second time constant; ship the offset or a margin")
+
+
 def slow_next_step(slow: dict) -> str:
     ok = slow_mode_next_step_ok(slow)
+    if ok is False and slow.get("law", {}).get("structural") and slow.get("excess_pass"):
+        return STRUCTURAL_NEXT
     if ok is None:
         if slow.get("provisional", True):
-            return f"provisional: wait for {PROVISIONAL_N} qualifying probes (have {slow.get('n_probes', 0)})"
+            return (f"provisional: wait for {PROVISIONAL_N} qualifying probes and {PROVISIONAL_FULL_N} full-rate "
+                    f"runs with a late rate (have {slow.get('n_probes', 0)} and "
+                    f"{slow.get('n_full_rate_sloped', 0)})")
         return "wait for more probes"
     if ok:
         return "build the two-mode model and score it walk-forward against a run-length offset"
@@ -646,6 +676,7 @@ def _scatter_of(rows: list[Measured]) -> dict:
         "n": len(rows), "scatter_k": sigma, "r75_median_c": median(p.r75_c for p in rows),
         "air_range_c": (min(p.air_r75_c for p in rows), max(p.air_r75_c for p in rows)),
         "through_ts": max(p.start_ts for p in rows),
+        "start_ts": sorted(p.start_ts for p in rows),
         "check8": ("pass" if sigma <= SCATTER_PASS_K else "marginal (failure level only)"
                    if sigma <= CHECK8_MARGINAL_K else "fail"),
     }
@@ -785,6 +816,8 @@ def report(probes: list[Measured], full_rate: list[Measured], slow: dict, scatte
               f"{_fmt(law['exponent'], '.1f')} ({exp_txt})")
         print(f"  law's band {law['band'][0]:.2f}..{law['band'][1]:.2f} (fitted {law['predicted_fitted']:.2f}, "
               f"I^2 {law['predicted_i2']:.2f}); current-independent {CURRENT_INDEPENDENT:g}")
+        print("  (a slow mode stretches the install's tau, so the fast-mode correction runs a little large: "
+              "the ratio and exponent read slightly toward 1)")
         print(f"  criterion (b): {law['verdict']} — {law['why']}")
         print(f"  (as first written, on the excess: ratio {_fmt(slow.get('excess_ratio'), '.2f')}; "
               "biased low under the law, see the docstring)")
