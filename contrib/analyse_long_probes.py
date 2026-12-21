@@ -24,7 +24,8 @@ built only if all three hold:
 
 This tool decides the first two. The third needs the model itself, so it is
 only worth building when they pass. Both verdicts are provisional until
-PROVISIONAL_N qualifying probes (the plan said 8–10).
+PROVISIONAL_N qualifying probes (the plan said 8–10); the current law's
+also until PROVISIONAL_FULL_N full-rate runs with a late rate.
 
 The excess measures what the fitter's window fails to anticipate: the
 model's shortfall, which is what a second time constant would fix. It is
@@ -281,8 +282,7 @@ def _mean_between(samples: list[tuple[float, float]], t0: float, t1: float) -> f
 
 
 def _charging(row: dict) -> bool:
-    return bool(row.get("contactor_closed")) and (row.get("vehicle_current_a") or 0) >= 6.0 \
-        and row.get("handle_temp_c") is not None
+    return bool(row.get("contactor_closed")) and (row.get("vehicle_current_a") or 0) >= 6.0
 
 
 def charge_start(db: Database, sess: dict, run: bt.Run) -> tuple[float, float] | None:
@@ -291,12 +291,18 @@ def charge_start(db: Database, sess: dict, run: bt.Run) -> tuple[float, float] |
     starts later), nor its first charging sample (a car may draw briefly at
     plug-in and then wait); and not the run's own start, since a probe's run
     follows a couple of minutes at full rate, already warmer."""
-    rows = [row for row in db.vitals_range(sess["start_ts"] - 1, run.start_ts, 500_000)]
+    rows = db.vitals_range(sess["start_ts"] - 1, run.start_ts, 500_000)
     first = None
+    last_ts = None
     for row in reversed(rows):
-        if not _charging(row) or (first is not None and first["ts"] - row["ts"] > thermal.SEGMENT_SPLIT_GAP_S):
+        if not _charging(row) or (last_ts is not None and last_ts - row["ts"] > thermal.SEGMENT_SPLIT_GAP_S):
             break
-        first = row
+        last_ts = row["ts"]
+        # An invalid handle read (the device's 255, NULL here) is common at
+        # connector transitions: it does not end the stretch, it just can't
+        # be the start reading.
+        if row.get("handle_temp_c") is not None:
+            first = row
     return (first["ts"], first["handle_temp_c"]) if first is not None else None
 
 
@@ -328,7 +334,8 @@ def end_reason(db: Database, sess: dict, run: bt.Run) -> str:
 def held_flat(db: Database, run: bt.Run, until_ts: float) -> bool:
     """The charger left the current alone up to until_ts (thermal's own
     test, on the run cut at the hold rather than end to end)."""
-    rows = [row for row in db.vitals_range(run.start_ts, until_ts, 500_000) if _charging(row)]
+    rows = [row for row in db.vitals_range(run.start_ts, until_ts, 500_000)
+            if _charging(row) and row.get("vehicle_current_a") is not None]
     if len(rows) < 8:
         return True
     return thermal._free_plateau(rows, thermal._current_sag_a(rows))
@@ -606,7 +613,8 @@ def slow_mode_verdict(probes: list[Measured], full_rate: list[Measured], params:
     n_full_sloped = sum(1 for f in comparison if f.slow_slope_k10 is not None)
     out: dict = {"n_probes": len(usable), "n_complete": len(complete), "n_full_rate": len(comparison),
                  "n_full_rate_sloped": n_full_sloped,
-                 "provisional": len(usable) < PROVISIONAL_N or n_full_sloped < PROVISIONAL_FULL_N}
+                 "provisional": len(usable) < PROVISIONAL_N,
+                 "law_provisional": len(usable) < PROVISIONAL_N or n_full_sloped < PROVISIONAL_FULL_N}
     if len(usable) >= 3:
         values = [p.excess_c for p in usable]
         lo, hi = t_interval(values)
@@ -628,14 +636,18 @@ def slow_mode_verdict(probes: list[Measured], full_rate: list[Measured], params:
 def slow_mode_next_step_ok(slow: dict) -> bool | None:
     """True when criteria 1 and 2 both pass, False when either has failed
     or the law's test is inconclusive for a reason more probes cannot fix,
-    None while waiting: provisional, or the law's test is inconclusive or
-    has too few runs."""
+    None while waiting. Criterion 1 needs only the probes to stop being
+    provisional; criterion 2 also needs the full-rate runs."""
     if slow.get("provisional", True) or "excess_pass" not in slow:
         return None
-    verdict = slow.get("law", {}).get("verdict")
-    if slow["excess_pass"] is False or verdict == "FAIL" or slow["law"].get("structural"):
+    if slow["excess_pass"] is False:
         return False
-    if verdict == "PASS":
+    if slow.get("law_provisional", True):
+        return None
+    law = slow.get("law", {})
+    if law.get("verdict") == "FAIL" or law.get("structural"):
+        return False
+    if law.get("verdict") == "PASS":
         return True
     return None
 
@@ -650,9 +662,10 @@ def slow_next_step(slow: dict) -> str:
         return STRUCTURAL_NEXT
     if ok is None:
         if slow.get("provisional", True):
-            return (f"provisional: wait for {PROVISIONAL_N} qualifying probes and {PROVISIONAL_FULL_N} full-rate "
-                    f"runs with a late rate (have {slow.get('n_probes', 0)} and "
-                    f"{slow.get('n_full_rate_sloped', 0)})")
+            return f"provisional: wait for {PROVISIONAL_N} qualifying probes (have {slow.get('n_probes', 0)})"
+        if slow.get("law_provisional", True):
+            return (f"criterion (a) passed; the law is provisional: wait for {PROVISIONAL_FULL_N} full-rate runs "
+                    f"with a late rate (have {slow.get('n_full_rate_sloped', 0)})")
         return "wait for more probes"
     if ok:
         return "build the two-mode model and score it walk-forward against a run-length offset"
@@ -714,9 +727,10 @@ def scatter_verdict(probes: list[Measured], peek: bool) -> dict:
         if peek and len(now_matched) >= 3:
             out["peek"] = _scatter_of(now_matched)
             out["peek"]["note"] = "not the planned look, no decision"
-        else:
-            # The first look's figures stay hidden while the final one is pending.
-            out.pop("first_look", None)
+        elif "first_look" in out:
+            # The first look's figures stay hidden while the final one is
+            # pending; which probes it used is kept.
+            out["first_look"] = {key: out["first_look"][key] for key in ("n", "start_ts", "through_ts")}
     return out
 
 
@@ -788,7 +802,13 @@ def report(probes: list[Measured], full_rate: list[Measured], slow: dict, scatte
         print("  air sources: " + ", ".join(f"{name} {n}" for name, n in sorted(sources.items()))
               + " (car excluded)")
 
-    print("\n1. Slow mode" + (f" — provisional below {PROVISIONAL_N} qualifying probes" if slow["provisional"] else ""))
+    if slow["provisional"]:
+        why = f" — provisional below {PROVISIONAL_N} qualifying probes"
+    elif slow["law_provisional"]:
+        why = f" — criterion (b) provisional below {PROVISIONAL_FULL_N} full-rate runs with a late rate"
+    else:
+        why = ""
+    print("\n1. Slow mode" + why)
     if "excess_c" not in slow:
         print(f"  not enough qualifying probes ({slow['n_probes']}, need 3)")
     else:

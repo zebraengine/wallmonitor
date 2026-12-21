@@ -442,9 +442,12 @@ Next:
      remainder over a quarter of either group's rate is inconclusive too,
      but that is the install's τ, not the sample: more probes won't move
      it. Once the verdicts are no longer provisional it counts as the law
-     not shown, so ship the offset or a margin.
-   - Both verdicts are provisional below 8 qualifying probes or 5
-     full-rate runs with a late rate. The excess interval is a t-interval.
+     not shown, so ship the offset or a margin. The first run past the
+     provisional counts decides; a later run does not reopen it.
+   - Both verdicts are provisional below 8 qualifying probes, and the
+     law's also below 5 full-rate runs with a late rate. A FAIL on the
+     excess at 8 probes stands without them. The excess interval is a
+     t-interval.
    - A PASS separates a law like heating from one that ignores the
      current. 40 A against 48 A cannot rule out a weaker law, such as a
      linear one. The fitted exponent the band rests on comes partly from

@@ -175,8 +175,10 @@ def test_a_slow_mode_that_ignores_the_current_never_passes_the_law(db, tmp_path,
 
 
 def test_no_slow_mode_reads_no_excess_and_says_ship_the_offset(db, tmp_path, capsys):
+    # Only four full-rate runs: too few for the law, but an excess FAIL at
+    # eight probes does not need them.
     now = time.time()
-    _history(db, now, n=6)
+    _history(db, now, n=4)
     for i in range(8):
         _probe(db, now - (30 - 3 * i) * DAY, 10.0)
     data, text = _run(tmp_path, capsys)
@@ -199,7 +201,7 @@ def test_the_verdicts_are_provisional_below_eight_probes(db, tmp_path, capsys):
     data, text = _run(tmp_path, capsys)
     assert data["slow_mode"]["provisional"] is True
     assert data["slow_mode"]["excess_pass"] is False
-    assert "provisional: wait for 8 qualifying probes and 5 full-rate runs with a late rate (have 5 and 4)" in text
+    assert "provisional: wait for 8 qualifying probes (have 5)" in text
     assert "no second time constant" not in text
 
 
@@ -249,6 +251,24 @@ def test_a_brief_draw_at_plug_in_does_not_move_the_charge_start(db, tmp_path, ca
     (probe,) = data["probes"]
     assert probe["head_min"] == pytest.approx(2.0, abs=0.4)
     assert probe["late_slope_k10"] is not None and probe["qualifies"] is True
+
+
+def test_an_invalid_handle_read_in_the_head_does_not_cost_the_probe(db, tmp_path, capsys):
+    # The device reports 255 for a momentarily invalid read, often at a
+    # connector transition: one lands in the probe's two minutes at full rate.
+    now = time.time()
+    _history(db, now, n=3)
+    start = now - 4 * DAY
+    sid = _probe(db, start, 10.0)
+    db.insert_vitals(start + 60 + 10, {
+        "vehicle_connected": 1, "contactor_closed": 1, "vehicle_current_a": 48.6,
+        "handle_temp_c": 255, "pcba_temp_c": 55.0, "mcu_temp_c": 50.0,
+    }, sid, 11000.0)
+    data, _ = _run(tmp_path, capsys)
+    (probe,) = data["probes"]
+    assert probe["head_min"] == pytest.approx(2.0, abs=0.4)
+    assert probe["start_offset_c"] == pytest.approx(0.0, abs=0.2)
+    assert probe["qualifies"] is True
 
 
 def test_the_cars_own_air_sensor_is_ignored(db, tmp_path, capsys):
@@ -383,7 +403,9 @@ def test_a_marginal_first_look_is_not_retaken_at_13_to_15():
     for k in range(1, 4):
         out = alp.scatter_verdict(rows + calm[:k], peek=False)
         assert out["verdict"].startswith("one final look") and out["decided"] is False
-        assert "first_look" not in out  # withheld while the final look is pending
+        # The figures are withheld while the final look is pending; which
+        # probes the look used is kept.
+        assert set(out["first_look"]) == {"n", "start_ts", "through_ts"} and out["first_look"]["n"] == 12
     out = alp.scatter_verdict(rows + calm, peek=False)
     assert out["decided"] is True and out["final_look"]["n"] == 16
     assert out["first_look"]["scatter_k"] == pytest.approx(alp.MAD_TO_SD * 1.2)
@@ -425,11 +447,13 @@ def test_a_loose_fitted_exponent_does_not_stretch_the_band_to_one():
 def test_a_structural_inconclusive_ships_the_offset_once_not_provisional():
     # A fast-mode remainder too large to correct is the install's, not the
     # sample's: more probes won't move it, so it counts as the law not shown.
-    slow = {"provisional": False, "excess_pass": True, "law": {"verdict": "INCONCLUSIVE", "structural": True}}
+    slow = {"provisional": False, "law_provisional": False, "excess_pass": True,
+            "law": {"verdict": "INCONCLUSIVE", "structural": True}}
     assert alp.slow_mode_next_step_ok(slow) is False
     assert alp.slow_next_step(slow) == alp.STRUCTURAL_NEXT
     assert "ship the offset" in alp.STRUCTURAL_NEXT and "wait" not in alp.STRUCTURAL_NEXT
     assert alp.slow_mode_next_step_ok({**slow, "provisional": True}) is None
+    assert alp.slow_mode_next_step_ok({**slow, "law_provisional": True}) is None
 
 
 def test_the_t_interval_at_three_probes_is_wider_than_min_to_max():
@@ -446,9 +470,12 @@ def test_one_rare_nonpositive_resample_does_not_void_the_ratio():
 
 
 def test_next_step_logic():
-    ready = {"provisional": False, "excess_pass": True}
+    ready = {"provisional": False, "law_provisional": False, "excess_pass": True}
     assert alp.slow_mode_next_step_ok({"provisional": True, "excess_pass": False}) is None
     assert alp.slow_mode_next_step_ok({**ready, "excess_pass": False, "law": {}}) is False
+    # An excess FAIL stands on the probes alone; a PASS waits for the law's runs.
+    assert alp.slow_mode_next_step_ok({**ready, "law_provisional": True, "excess_pass": False}) is False
+    assert alp.slow_mode_next_step_ok({**ready, "law_provisional": True, "law": {"verdict": "PASS"}}) is None
     assert alp.slow_mode_next_step_ok({**ready, "law": {}}) is None
     assert alp.slow_mode_next_step_ok({**ready, "law": {"verdict": "INCONCLUSIVE"}}) is None
     assert alp.slow_mode_next_step_ok({**ready, "law": {"verdict": "FAIL"}}) is False
