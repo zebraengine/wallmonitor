@@ -414,6 +414,8 @@ Next:
    Per run: the excess of the last minutes over the window plateau, with
    air drift and the handle's start offset under 1 °C. Abandoned probes are
    analysed truncated rather than dropped.
+   `contrib/analyse_long_probes.py` applies this and the first two criteria
+   below.
 2. Build a second, slower time constant only if all three hold:
    - the 40 A excess is at least 2 °C, with an interval that excludes zero;
    - the 40 A / 48 A ratio is consistent with the current law;
@@ -422,6 +424,38 @@ Next:
      minutes, and beats a run-length offset.
 
    Otherwise, ship the offset or a margin.
+
+   *Amended 2026-12-21, before any probe was analysed.* How the second
+   criterion is read, and when either verdict counts:
+   - The ratio is taken on the slow mode's warming rate, not the excess:
+     the handle's rate net of air over minutes 60–75 from the start of
+     charging, less what the single-mode model (the install's τ and rise,
+     from each run's own start) leaves of the fast mode. On synthetic
+     histories built on I², the excess ratio read low (0.57–0.64 against
+     0.68), because the free-τ window fit absorbs a different share of the
+     slow mode at each current.
+   - "Consistent with the current law" means the ratio's 95 % interval
+     overlaps the band between the install's fitted exponent (± 2 SE) and
+     the I² prior, **and** lies below 1.0: a slow warming that ignores the
+     current must not pass. An interval that misses the band fails.
+     Anything else is inconclusive: wait for more probes. A fast-mode
+     remainder over a quarter of either group's rate is inconclusive too,
+     but that is the install's τ, not the sample: more probes won't move
+     it. Once the verdicts are no longer provisional it counts as the law
+     not shown, so ship the offset or a margin. The first run past the
+     provisional counts decides; a later run does not reopen it.
+   - Both verdicts are provisional below 8 qualifying probes, and the
+     law's also below 5 full-rate runs with a late rate. A FAIL on the
+     excess at 8 probes stands without them. The excess interval is a
+     t-interval.
+   - A PASS separates a law like heating from one that ignores the
+     current. 40 A against 48 A cannot rule out a weaker law, such as a
+     linear one. The fitted exponent the band rests on comes partly from
+     the probes' own windows.
+   - A FAIL on the excess means the model's window does not fall short by
+     2 °C, not that the handle stops warming: the free-τ fit absorbs part
+     of any slow mode. The tool prints the rise's growth past the window
+     beside it.
 
 ## Degradation watch
 

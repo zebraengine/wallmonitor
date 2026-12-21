@@ -236,6 +236,18 @@ Aim for 8–10 completed probes, about five weeks, then lengthen the interval
 through the warm season. The backtest reports holds of an hour or more as
 their own group (`40A cold 60+ min`), apart from the 40-minute probes.
 
+`contrib/analyse_long_probes.py` reads the series against the criteria
+fixed before it began: the slow mode's size and whether it follows the
+current law ([the thermal model](thermal-model.md), "Next"), and whether
+the probes repeat well enough, in matched air, to watch for degradation.
+It takes the repeatability look once, on the first probes that give 12
+air-matched ones (then 16 if the first look is marginal), and withholds
+the figure and each probe's R75 until a look decides, unless `--peek`:
+
+```bash
+uv run python contrib/analyse_long_probes.py --db /path/to/a/copy/of/wallmonitor.db --verbose
+```
+
 The probe is off unless `--probe-amps` is set. An install whose charges
 already run unregulated at full rate does not need one; `regulated_n` on the
 Alerts page says whether yours does.
